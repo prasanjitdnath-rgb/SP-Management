@@ -1,0 +1,63 @@
+package com.stock.point
+import android.content.Context
+import java.sql.*
+
+val TYPES = listOf("Fresh", "Refurbished", "Faulty")
+
+fun connect(c: Context): Connection {
+    val p = c.getSharedPreferences("db", 0)
+    fun g(k: String) = p.getString(k, "")!!
+    require(g("Host").isNotEmpty()) { "Set the MySQL connection in Settings" }
+    Class.forName("com.mysql.jdbc.Driver")
+    return DriverManager.getConnection("jdbc:mysql://${g("Host")}:${g("Port").ifEmpty { "3306" }}/${g("Database")}" +
+        "?useSSL=false&characterEncoding=utf8&connectTimeout=8000&socketTimeout=20000", g("User"), g("Password"))
+}
+
+fun Connection.run(sql: String, vararg a: Any): Int = prepareStatement(sql).use { s ->
+    a.forEachIndexed { i, v -> s.setObject(i + 1, v) }; s.executeUpdate()
+}
+fun Connection.rows(sql: String, vararg a: Any): List<List<String>> = prepareStatement(sql).use { s ->
+    a.forEachIndexed { i, v -> s.setObject(i + 1, v) }
+    val r = s.executeQuery(); val n = r.metaData.columnCount
+    buildList { while (r.next()) add((1..n).map { r.getString(it) ?: "" }) }
+}
+
+fun createTables(c: Connection) {
+    c.run("CREATE TABLE IF NOT EXISTS sp_material(id INT AUTO_INCREMENT PRIMARY KEY, make VARCHAR(60) NOT NULL, capacity VARCHAR(30) NOT NULL, UNIQUE(make,capacity)) ENGINE=InnoDB")
+    c.run("CREATE TABLE IF NOT EXISTS sp_opening(material_id INT, mtype VARCHAR(12), qty INT NOT NULL, PRIMARY KEY(material_id,mtype)) ENGINE=InnoDB")
+    c.run("CREATE TABLE IF NOT EXISTS sp_txn(id INT AUTO_INCREMENT PRIMARY KEY, entry_date DATETIME DEFAULT CURRENT_TIMESTAMP, site_id VARCHAR(50), ttype VARCHAR(12), mtype VARCHAR(12), material_id INT, qty INT) ENGINE=InnoDB")
+    c.run("CREATE TABLE IF NOT EXISTS sp_qr(txn_id INT, qr VARCHAR(255)) ENGINE=InnoDB")
+}
+
+const val STOCK = "COALESCE((SELECT qty FROM sp_opening WHERE material_id=m.id AND mtype=t.mtype),0)+" +
+    "COALESCE((SELECT SUM(CASE ttype WHEN 'Received' THEN qty WHEN 'Despatch' THEN -qty ELSE 0 END) FROM sp_txn WHERE material_id=m.id AND mtype=t.mtype),0)"
+
+fun save(c: Connection, site: String, tt: String, mt: String, mid: String, qty: Int, qr: List<String>) {
+    c.autoCommit = false
+    try {
+        c.rows("SELECT id FROM sp_material WHERE id=? FOR UPDATE", mid)
+        require(c.rows("SELECT 1 FROM sitetracker WHERE SiteID=? LIMIT 1", site).isNotEmpty()) { "Site ID not found" }
+        if (tt == "Despatch") {
+            val have = c.rows("SELECT $STOCK FROM sp_material m, (SELECT ? mtype) t WHERE m.id=?", mt, mid)[0][0].toInt()
+            require(have >= qty) { "Only $have in stock" }
+        }
+        c.run("INSERT INTO sp_txn(site_id,ttype,mtype,material_id,qty) VALUES(?,?,?,?,?)", site, tt, mt, mid, qty)
+        val id = c.rows("SELECT LAST_INSERT_ID()")[0][0]
+        qr.forEach { c.run("INSERT INTO sp_qr VALUES(?,?)", id, it) }
+        c.commit()
+    } catch (e: Exception) { c.rollback(); throw e }
+}
+
+fun delete(c: Connection, id: String) {
+    c.autoCommit = false
+    try {
+        val t = c.rows("SELECT material_id,mtype FROM sp_txn WHERE id=?", id).firstOrNull()
+        requireNotNull(t) { "Already deleted" }
+        c.rows("SELECT id FROM sp_material WHERE id=? FOR UPDATE", t[0])
+        c.run("DELETE FROM sp_qr WHERE txn_id=?", id)
+        c.run("DELETE FROM sp_txn WHERE id=?", id)
+        val left = c.rows("SELECT $STOCK FROM sp_material m, (SELECT ? mtype) t WHERE m.id=?", t[1], t[0])[0][0].toInt()
+        require(left >= 0) { "Cannot delete: stock would become negative" }
+        c.commit()
+    } catch (e: Exception) { c.rollback(); throw e }
+}
