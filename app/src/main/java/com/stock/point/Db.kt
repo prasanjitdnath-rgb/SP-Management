@@ -47,7 +47,8 @@ fun saveBatch(c: Connection, tt: String, lines: List<Line>): String {
         c.run("INSERT INTO sp_batch() VALUES()")
         val batch = c.rows("SELECT LAST_INSERT_ID()")[0][0]
         lines.forEach { l ->
-            require(c.rows("SELECT 1 FROM sitetracker WHERE SiteID=? LIMIT 1", l.site).isNotEmpty()) { "Site ID not found: ${l.site}" }
+            if (l.site.equals("SRN", true)) require(tt == "Despatch" && l.mtype == "Faulty") { "SRN is only for Despatch of Faulty scrap" }
+            else require(c.rows("SELECT 1 FROM sitetracker WHERE SiteID=? LIMIT 1", l.site).isNotEmpty()) { "Site ID not found: ${l.site}" }
             if (tt == "Despatch") {
                 val have = c.rows("SELECT $STOCK FROM sp_material m, (SELECT ? mtype) t WHERE m.id=?", l.mtype, l.mid)[0][0].toInt()
                 require(have >= l.qty) { "${l.site}: only $have ${l.mtype} in stock" }
@@ -61,16 +62,28 @@ fun saveBatch(c: Connection, tt: String, lines: List<Line>): String {
     } catch (e: Exception) { c.rollback(); throw e }
 }
 
-fun delete(c: Connection, id: String) {
+fun delete(c: Connection, ids: List<String>) {
     c.autoCommit = false
     try {
-        val t = c.rows("SELECT material_id,mtype FROM sp_txn WHERE id=?", id).firstOrNull()
-        requireNotNull(t) { "Already deleted" }
-        c.rows("SELECT id FROM sp_material WHERE id=? FOR UPDATE", t[0])
-        c.run("DELETE FROM sp_qr WHERE txn_id=?", id)
-        c.run("DELETE FROM sp_txn WHERE id=?", id)
-        val left = c.rows("SELECT $STOCK FROM sp_material m, (SELECT ? mtype) t WHERE m.id=?", t[1], t[0])[0][0].toInt()
-        require(left >= 0) { "Cannot delete: stock would become negative" }
+        val keys = ids.map { id ->
+            requireNotNull(c.rows("SELECT material_id,mtype FROM sp_txn WHERE id=?", id).firstOrNull()) { "Already deleted" }
+        }.distinct()
+        ids.forEach { c.run("DELETE FROM sp_qr WHERE txn_id=?", it); c.run("DELETE FROM sp_txn WHERE id=?", it) }
+        keys.forEach { k ->
+            val left = c.rows("SELECT $STOCK FROM sp_material m, (SELECT ? mtype) t WHERE m.id=?", k[1], k[0])[0][0].toInt()
+            require(left >= 0) { "Cannot delete: stock would become negative" }
+        }
+        c.commit()
+    } catch (e: Exception) { c.rollback(); throw e }
+}
+
+fun deleteMaterial(c: Connection, id: String) {
+    c.autoCommit = false
+    try {
+        c.rows("SELECT id FROM sp_material WHERE id=? FOR UPDATE", id)
+        require(c.rows("SELECT 1 FROM sp_txn WHERE material_id=? LIMIT 1", id).isEmpty()) { "Material has transactions. Delete those first." }
+        c.run("DELETE FROM sp_opening WHERE material_id=?", id)
+        c.run("DELETE FROM sp_material WHERE id=?", id)
         c.commit()
     } catch (e: Exception) { c.rollback(); throw e }
 }

@@ -5,6 +5,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
 import java.io.File
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.LayerDrawable
+import android.graphics.drawable.StateListDrawable
+import android.content.res.ColorStateList
+import android.view.Gravity
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.InputType
@@ -12,7 +18,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.button.MaterialButton
@@ -50,7 +55,7 @@ class MainActivity : AppCompatActivity() {
     }
     fun downloadPdf(id: String) { pdfBatch = id; pdfSaver.launch("Transaction_$id.pdf") }
     fun choosePhoto() {
-        AlertDialog.Builder(this).setTitle("Material photo").setItems(arrayOf("Camera", "Gallery")) { _, i ->
+        MaterialAlertDialogBuilder(this).setTitle("Material photo").setItems(arrayOf("Camera", "Gallery")) { _, i ->
             if (i == 0) permission.launch(Manifest.permission.CAMERA) else gallery.launch("image/*")
         }.show()
     }
@@ -120,28 +125,71 @@ class MainActivity : AppCompatActivity() {
         parent.addView(it, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top) })
     }
     fun card(fill: String = "#FFFFFF", parent: ViewGroup = page) = put(LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL; background = shape(fill); setPadding(dp(14), dp(10), dp(14), dp(12)); elevation = dp(2).toFloat()
+        orientation = LinearLayout.VERTICAL; background = shape(fill, if (fill == "#FFFFFF") "#E3E8F0" else fill)
+        setPadding(dp(16), dp(12), dp(16), dp(14))
     }, parent, 10)
     fun label(s: String, size: Float = 14f, parent: ViewGroup = page, color: String = "#1C2533") =
         put(TextView(this).apply { text = s; textSize = size; setTextColor(Color.parseColor(color)) }, parent)
-    fun button(s: String, parent: ViewGroup = page, f: (View) -> Unit) =
-        put(MaterialButton(this).apply { text = s; isAllCaps = false; cornerRadius = dp(12); setOnClickListener(f) }, parent)
-    fun style(e: EditText, h: String) = e.apply { hint = h; background = shape("#FFFFFF", "#C5CEDB"); setPadding(dp(12), dp(12), dp(12), dp(12)) }
-    private fun input(h: String, options: List<String> = emptyList()) = put(AutoCompleteTextView(this).apply {
+    fun button(s: String, parent: ViewGroup = page, f: (View) -> Unit) = put(MaterialButton(this).apply {
+        text = s.removePrefix("+ "); isAllCaps = false; letterSpacing = 0f; textSize = 15f; cornerRadius = dp(14); minHeight = dp(52); setOnClickListener(f)
+        setIconResource(when {
+            "PDF" in s -> R.drawable.a_pdf; "Export" in s -> R.drawable.a_export; "Photo" in s -> R.drawable.i_cam
+            "Cancel" in s -> R.drawable.a_close; "Search" in s -> R.drawable.a_search; "Back" in s -> R.drawable.a_back
+            "Categories" in s -> R.drawable.a_edit; "+" in s -> R.drawable.a_plus; else -> R.drawable.a_check
+        })
+        iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+        val main = listOf("Submit", "Save", "Add Transaction", "Add to List", "Download").any { it in s }
+        val (bg, fg) = if (main) "#1D4ED8" to "#FFFFFF" else if ("Cancel" in s) "#FDECEC" to "#B42318" else "#E8EFFD" to "#1D4ED8"
+        backgroundTintList = ColorStateList.valueOf(Color.parseColor(bg))
+        setTextColor(Color.parseColor(fg)); iconTint = ColorStateList.valueOf(Color.parseColor(fg))
+    }, parent)
+    fun iconButton(parent: ViewGroup, icon: Int, desc: String, danger: Boolean = false, f: () -> Unit) {
+        parent.addView(ImageButton(this).apply {
+            setImageResource(icon); contentDescription = desc; background = shape(if (danger) "#FDECEC" else "#E8EFFD")
+            setColorFilter(Color.parseColor(if (danger) "#B42318" else "#1D4ED8")); setOnClickListener { f() }
+        }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) })
+    }
+    // Text on the left, room for icon buttons on the right.
+    fun titleRow(parent: ViewGroup, head: String, sub: String): LinearLayout {
+        val row = put(LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }, parent)
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+        label(head, 17f, col, NAVY).typeface = Typeface.DEFAULT_BOLD
+        if (sub.isNotEmpty()) label(sub, 13f, col, "#5B6778")
+        return row
+    }
+    fun confirm(head: String, msg: String, yes: () -> Unit) {
+        MaterialAlertDialogBuilder(this).setTitle(head).setMessage(msg).setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ -> yes() }.show()
+    }
+    fun style(e: EditText, h: String) = e.apply { hint = h; textSize = 15f; background = shape("#FFFFFF", "#D5DCE8"); setPadding(dp(14), dp(14), dp(14), dp(14)) }
+    fun input(h: String, options: List<String> = emptyList()) = put(AutoCompleteTextView(this).apply {
         style(this, h); threshold = 1; setAdapter(list(options))
     })
     fun list(v: List<String>) = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, v)
     fun spinner(h: String, v: List<String> = emptyList()): Spinner {
         label(h, 13f, color = "#5B6778")
-        return put(Spinner(this).apply { adapter = list(v); background = shape("#FFFFFF", "#C5CEDB"); setPadding(dp(4), dp(8), dp(4), dp(8)) }, top = 2)
+        return put(Spinner(this).apply {
+            adapter = list(v); setPadding(dp(6), 0, dp(36), 0); minimumHeight = dp(52)
+            background = LayerDrawable(arrayOf(shape("#FFFFFF", "#D5DCE8"), getDrawable(R.drawable.a_down)!!)).apply {
+                setLayerGravity(1, Gravity.END or Gravity.CENTER_VERTICAL); setLayerSize(1, dp(24), dp(24)); setLayerInsetEnd(1, dp(10))
+            }
+        }, top = 2)
     }
     fun radios(h: String, v: List<String>): RadioGroup {
         label(h, 13f, color = "#5B6778")
         return put(RadioGroup(this).apply {
             orientation = RadioGroup.HORIZONTAL
-            v.forEachIndexed { i, s -> addView(RadioButton(context).apply { id = i + 1; text = s }) }
+            v.forEachIndexed { i, s ->
+                addView(RadioButton(context).apply {
+                    id = i + 1; text = s; buttonDrawable = null; gravity = Gravity.CENTER; textSize = 13f
+                    background = StateListDrawable().apply {
+                        addState(intArrayOf(android.R.attr.state_checked), shape(NAVY)); addState(intArrayOf(), shape("#FFFFFF", "#D5DCE8"))
+                    }
+                    setTextColor(ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(Color.WHITE, Color.parseColor("#41506A"))))
+                }, RadioGroup.LayoutParams(0, dp(44), 1f).apply { marginEnd = if (i < v.lastIndex) dp(8) else 0 })
+            }
             check(1)
-        }, top = 0)
+        }, top = 4)
     }
     fun pick(f: (Int) -> Unit) = object : AdapterView.OnItemSelectedListener {
         override fun onItemSelected(p: AdapterView<*>?, v: View?, i: Int, l: Long) = f(i)
@@ -185,7 +233,7 @@ class MainActivity : AppCompatActivity() {
         }
         field("Start Date", { from }) { from = it }
         field("End Date", { to }) { to = it }
-        AlertDialog.Builder(this).setTitle("Export Report").setView(box).setNegativeButton("Cancel", null)
+        MaterialAlertDialogBuilder(this).setTitle("Export Report").setView(box).setNegativeButton("Cancel", null)
             .setPositiveButton("Export") { _, _ -> if (from > to) toast("Start Date is after End Date") else saver.launch("Transactions_${from}_to_$to.xlsx") }.show()
     }
 
@@ -197,21 +245,28 @@ class MainActivity : AppCompatActivity() {
         val items = put(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL })
         refresh = {
             val q = "%" + search.text.toString().trim() + "%"
-            load({ c -> c.rows("SELECT t.id,t.entry_date,t.site_id,t.ttype,t.mtype,m.category,m.make,m.capacity,t.qty," +
-                "(SELECT GROUP_CONCAT(qr SEPARATOR ', ') FROM sp_qr WHERE txn_id=t.id),t.batch_id FROM sp_txn t JOIN sp_material m ON m.id=t.material_id " +
-                "WHERE t.site_id LIKE ? OR EXISTS(SELECT 1 FROM sp_qr WHERE txn_id=t.id AND qr LIKE ?) ORDER BY t.entry_date DESC,t.id DESC LIMIT 30", q, q) }) { r ->
+            load({ c -> c.rows("SELECT COALESCE(t.batch_id,-t.id),t.id,t.entry_date,t.site_id,t.ttype,t.mtype,m.category,m.make,m.capacity,t.qty," +
+                "(SELECT GROUP_CONCAT(qr SEPARATOR ', ') FROM sp_qr WHERE txn_id=t.id) FROM sp_txn t JOIN sp_material m ON m.id=t.material_id " +
+                "JOIN (SELECT COALESCE(batch_id,-id) k FROM sp_txn s WHERE site_id LIKE ? OR EXISTS(SELECT 1 FROM sp_qr WHERE txn_id=s.id AND qr LIKE ?) " +
+                "GROUP BY COALESCE(batch_id,-id) ORDER BY MAX(id) DESC LIMIT 30) z ON z.k=COALESCE(t.batch_id,-t.id) ORDER BY t.id DESC", q, q) }) { r ->
                 items.removeAllViews()
                 if (r.isEmpty()) label("No transactions found", parent = items)
-                r.forEach { x ->
-                    val info = "${x[3]}  •  ${x[4]}\n${x[5]}  ${x[6]}  ${x[7]}  ×  ${x[8]}\n${x[1].take(16)}" + if (x[9].isEmpty()) "" else "\nQR: ${x[9]}"
+                r.groupBy { it[0] }.forEach { (k, lines) ->
+                    val saved = k.toInt() > 0
+                    val name = if (saved) "Transaction #$k" else "Single Entry"
                     val box = card(parent = items)
-                    label(x[2], 18f, box, NAVY)
-                    label(info, 14f, box)
-                    if (x[10].isNotEmpty()) button("PDF  •  Transaction #${x[10]}", box) { downloadPdf(x[10]) }
-                    button("Delete", box) {
-                        AlertDialog.Builder(this).setTitle("Delete this transaction?").setMessage("${x[2]}\n$info").setNegativeButton("Cancel", null)
-                            .setPositiveButton("Delete") { _, _ -> write({ c -> delete(c, x[0]) }, "Deleted") { refresh() } }.show()
-                    }.backgroundTintList = android.content.res.ColorStateList.valueOf(Color.parseColor(COLORS[2]))
+                    val head = titleRow(box, name, "${lines[0][4]}  •  ${lines[0][2].take(16)}  •  Qty ${lines.sumOf { it[9].toInt() }}")
+                    if (saved) iconButton(head, R.drawable.a_pdf, "Download PDF") { downloadPdf(k) }
+                    iconButton(head, R.drawable.a_del, "Delete transaction", true) {
+                        confirm("Delete $name?", "All ${lines.size} item(s) will be removed.") { write({ c -> delete(c, lines.map { it[1] }) }, "Deleted") { refresh() } }
+                    }
+                    lines.reversed().forEach { x ->
+                        put(View(this).apply { setBackgroundColor(Color.parseColor("#E3E8F0")) }, box, 10).layoutParams.height = dp(1)
+                        val row = titleRow(box, x[3], "${x[5]}  •  ${x[6]} ${x[7]} ${x[8]}  ×  ${x[9]}" + if (x[10].isEmpty()) "" else "\nQR: ${x[10]}")
+                        if (lines.size > 1) iconButton(row, R.drawable.a_close, "Delete item", true) {
+                            confirm("Delete this item?", "${x[3]}  •  Qty ${x[9]}") { write({ c -> delete(c, listOf(x[1])) }, "Deleted") { refresh() } }
+                        }
+                    }
                 }
             }
         }
@@ -235,11 +290,16 @@ class MainActivity : AppCompatActivity() {
                 else c.run("UPDATE sp_material SET category=?,make=?,capacity=? WHERE id=?", a, m, k, id)
             }, "Saved", v) { show(2) }
         }
-        label("Tap a material to edit", color = "#5B6778")
+        label("Materials", 13f, color = "#5B6778")
         r.forEach { x ->
             val box = card()
-            label("${x[1]}  •  ${x[2]}  ${x[3]}", 16f, box)
-            box.setOnClickListener { editId = x[0]; cat.setSelection(options.indexOf(x[1]).coerceAtLeast(0)); make.setText(x[2]); cap.setText(x[3]) }
+            val row = titleRow(box, "${x[2]}  ${x[3]}", x[1])
+            iconButton(row, R.drawable.a_edit, "Edit") {
+                editId = x[0]; cat.setSelection(options.indexOf(x[1]).coerceAtLeast(0)); make.setText(x[2]); cap.setText(x[3])
+            }
+            iconButton(row, R.drawable.a_del, "Delete", true) {
+                confirm("Delete material?", "${x[1]} ${x[2]} ${x[3]} and its opening stock will be removed.") { write({ c -> deleteMaterial(c, x[0]) }, "Deleted") { show(2) } }
+            }
         }
     }
 

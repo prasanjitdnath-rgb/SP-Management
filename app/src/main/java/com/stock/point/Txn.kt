@@ -31,17 +31,17 @@ fun MainActivity.transaction() {
     }
     val tt = radios("Transaction Type", TRANS)
     tt.check(transType + 1)
-    tt.setOnCheckedChangeListener { _, id -> transType = id - 1 }
+    var onType: () -> Unit = {}
+    tt.setOnCheckedChangeListener { _, id -> transType = id - 1; onType() }
     cart.forEachIndexed { i, l ->
         val box = card()
-        label("${i + 1}.  ${l.site.ifEmpty { "Site ID missing" }}  •  Qty ${l.qty}", 17f, box, "#0D2B52")
-        label(if (l.mid.isEmpty()) "Material not detected: tap Edit" else "${l.cat}  ${l.make} ${l.cap}  •  ${l.mtype}", 14f, box)
+        val row = titleRow(box, l.site.ifEmpty { "Site ID missing" },
+            (if (l.mid.isEmpty()) "Material not detected: tap edit" else "${l.cat} ${l.make} ${l.cap}  •  ${l.mtype}") + "  •  Qty ${l.qty}")
+        iconButton(row, R.drawable.a_edit, "Edit") { editIndex = i; formOpen = true; show(1) }
+        iconButton(row, R.drawable.a_del, "Remove", true) { cart.removeAt(i); editIndex = -1; formOpen = false; show(1) }
         if (l.qr.isNotEmpty()) label("QR: ${l.qr.joinToString()}", 13f, box, "#5B6778")
-        val row = put(LinearLayout(this), box)
-        row.addView(Button(this).apply { text = "Edit"; setOnClickListener { editIndex = i; formOpen = true; show(1) } })
-        row.addView(Button(this).apply { text = "Remove"; setOnClickListener { cart.removeAt(i); editIndex = -1; formOpen = false; show(1) } })
     }
-    if (formOpen) lineForm() else {
+    if (formOpen) lineForm { onType = it } else {
         button("+ Add More") { formOpen = true; editIndex = -1; show(1) }
         button("Photo Auto-Fill") { choosePhoto() }
         button("Submit / Save") { v ->
@@ -62,15 +62,24 @@ fun MainActivity.transaction() {
     button("Cancel Transaction") { cart.clear(); formOpen = false; show(1) }
 }
 
-private fun MainActivity.lineForm() = load({ c ->
+private fun MainActivity.lineForm(bind: (() -> Unit) -> Unit): Unit = load({ c ->
     c.rows("SELECT DISTINCT SiteID FROM sitetracker").map { it[0] } to c.rows("SELECT id,category,make,capacity FROM sp_material ORDER BY 2,3,4")
 }) { (sites, m) ->
     if (m.isEmpty()) { label("Add a material first"); return@load }
     val d = cart.getOrNull(editIndex)
-    val site = codeField("Site ID (camera reads material photo)", "Type Site ID...", R.drawable.i_box, sites) { choosePhoto() }.second
+    val site = codeField("Site ID (camera reads material photo)", "Type Site ID...", R.drawable.i_box, sites + "SRN") { choosePhoto() }.second
     site.setText(d?.site ?: "")
     val mt = radios("Material Type", TYPES)
     d?.let { mt.check(TYPES.indexOf(it.mtype) + 1) }
+    // SRN is the default Site ID when faulty scrap leaves the stock point.
+    fun srn() {
+        val scrap = transType == 0 && mt.checkedRadioButtonId == 3
+        if (scrap && site.text.isBlank()) site.setText("SRN", false)
+        else if (!scrap && site.text.toString() == "SRN") site.setText("", false)
+    }
+    mt.setOnCheckedChangeListener { _, _ -> srn() }
+    bind { srn() }
+    srn()
     val cats = m.map { it[1] }.distinct()
     val cat = spinner("Category", cats)
     val make = spinner("Make")

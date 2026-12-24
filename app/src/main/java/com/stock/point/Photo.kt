@@ -8,7 +8,7 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
-import kotlin.math.hypot
+import kotlin.math.hypot // distance between two text hits
 
 private class Hit(val site: String, val x: Float, val y: Float)
 
@@ -53,10 +53,13 @@ fun MainActivity.readPhoto(uri: Uri) {
             }
         }
         val found = mats.filter { all.contains(it[2].uppercase()) && all.contains(it[3].uppercase().filter { ch -> ch.isDigit() }) }.singleOrNull()
-        val qrBySite = codes.groupBy { q ->
-            val b = q.boundingBox!!
-            hits.minByOrNull { hypot(it.x - b.exactCenterX(), it.y - b.exactCenterY()) }?.site ?: ""
-        }
+        val xs = codes.map { it.boundingBox!!.exactCenterX() }; val ys = codes.map { it.boundingBox!!.exactCenterY() }
+        fun spread(v: List<Float>) = if (v.isEmpty()) 0f else v.maxOf { it } - v.minOf { it }
+        val across = spread(xs) >= spread(ys)
+        fun pos(q: Barcode) = if (across) q.boundingBox!!.exactCenterX() else q.boundingBox!!.exactCenterY()
+        fun at(t: Hit) = if (across) t.x else t.y
+        val paired = if (hits.size == codes.size) codes.sortedBy { pos(it) }.zip(hits.sortedBy { at(it) }).toMap() else emptyMap()
+        val qrBySite = codes.groupBy { q -> (paired[q] ?: hits.minByOrNull { kotlin.math.abs(at(it) - pos(q)) })?.site ?: "" }
         (hits.map { it.site } + qrBySite.keys).distinct().flatMap { s ->
             val qr = qrBySite[s].orEmpty().map { it.rawValue!! }
             val total = maxOf(qr.size, hits.count { it.site == s })
