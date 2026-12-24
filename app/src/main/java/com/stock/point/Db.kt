@@ -23,7 +23,13 @@ fun Connection.rows(sql: String, vararg a: Any): List<List<String>> = prepareSta
 }
 
 fun createTables(c: Connection) {
-    c.run("CREATE TABLE IF NOT EXISTS sp_material(id INT AUTO_INCREMENT PRIMARY KEY, make VARCHAR(60) NOT NULL, capacity VARCHAR(30) NOT NULL, UNIQUE(make,capacity)) ENGINE=InnoDB")
+    c.run("CREATE TABLE IF NOT EXISTS sp_material(id INT AUTO_INCREMENT PRIMARY KEY, category VARCHAR(40) NOT NULL, make VARCHAR(60) NOT NULL, capacity VARCHAR(30) NOT NULL, UNIQUE(category,make,capacity)) ENGINE=InnoDB")
+    if (c.rows("SHOW COLUMNS FROM sp_material LIKE 'category'").isEmpty())
+        c.run("ALTER TABLE sp_material ADD category VARCHAR(40) NOT NULL DEFAULT 'Uncategorized' AFTER id, DROP INDEX make, ADD UNIQUE(category,make,capacity)")
+    c.run("CREATE TABLE IF NOT EXISTS sp_category(id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(40) NOT NULL UNIQUE) ENGINE=InnoDB")
+    if (c.rows("SELECT 1 FROM sp_category LIMIT 1").isEmpty())
+        listOf("Rectifier", "DSPM", "DG Battery").forEach { c.run("INSERT IGNORE INTO sp_category(name) VALUES(?)", it) }
+    c.run("INSERT IGNORE INTO sp_category(name) SELECT DISTINCT category FROM sp_material")
     c.run("CREATE TABLE IF NOT EXISTS sp_opening(material_id INT, mtype VARCHAR(12), qty INT NOT NULL, PRIMARY KEY(material_id,mtype)) ENGINE=InnoDB")
     c.run("CREATE TABLE IF NOT EXISTS sp_txn(id INT AUTO_INCREMENT PRIMARY KEY, entry_date DATETIME DEFAULT CURRENT_TIMESTAMP, site_id VARCHAR(50), ttype VARCHAR(12), mtype VARCHAR(12), material_id INT, qty INT) ENGINE=InnoDB")
     c.run("CREATE TABLE IF NOT EXISTS sp_qr(txn_id INT, qr VARCHAR(255)) ENGINE=InnoDB")
@@ -58,6 +64,15 @@ fun delete(c: Connection, id: String) {
         c.run("DELETE FROM sp_txn WHERE id=?", id)
         val left = c.rows("SELECT $STOCK FROM sp_material m, (SELECT ? mtype) t WHERE m.id=?", t[1], t[0])[0][0].toInt()
         require(left >= 0) { "Cannot delete: stock would become negative" }
+        c.commit()
+    } catch (e: Exception) { c.rollback(); throw e }
+}
+
+fun renameCategory(c: Connection, id: String, name: String) {
+    c.autoCommit = false
+    try {
+        c.run("UPDATE sp_material SET category=? WHERE category=(SELECT name FROM sp_category WHERE id=?)", name, id)
+        c.run("UPDATE sp_category SET name=? WHERE id=?", name, id)
         c.commit()
     } catch (e: Exception) { c.rollback(); throw e }
 }

@@ -1,4 +1,4 @@
 <resources><style name="T" parent="Theme.MaterialComponents.Light.NoActionBar">
 <item name="colorPrimary">#0B5CAD</item><item name="colorPrimaryVariant">#083F78</item>
-<item name="colorSecondary">#0B5CAD</item><item name="android:statusBarColor">#083F78</item>
+<item name="colorSecondary">#0B5CAD</item><item name="android:statusBarColor">#0D2B52</item>
 </style></resources>
