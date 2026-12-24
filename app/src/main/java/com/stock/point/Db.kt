@@ -32,25 +32,32 @@ fun createTables(c: Connection) {
     c.run("INSERT IGNORE INTO sp_category(name) SELECT DISTINCT category FROM sp_material")
     c.run("CREATE TABLE IF NOT EXISTS sp_opening(material_id INT, mtype VARCHAR(12), qty INT NOT NULL, PRIMARY KEY(material_id,mtype)) ENGINE=InnoDB")
     c.run("CREATE TABLE IF NOT EXISTS sp_txn(id INT AUTO_INCREMENT PRIMARY KEY, entry_date DATETIME DEFAULT CURRENT_TIMESTAMP, site_id VARCHAR(50), ttype VARCHAR(12), mtype VARCHAR(12), material_id INT, qty INT) ENGINE=InnoDB")
+    c.run("CREATE TABLE IF NOT EXISTS sp_batch(id INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB")
+    if (c.rows("SHOW COLUMNS FROM sp_txn LIKE 'batch_id'").isEmpty()) c.run("ALTER TABLE sp_txn ADD batch_id INT NULL")
     c.run("CREATE TABLE IF NOT EXISTS sp_qr(txn_id INT, qr VARCHAR(255)) ENGINE=InnoDB")
 }
 
 const val STOCK = "COALESCE((SELECT qty FROM sp_opening WHERE material_id=m.id AND mtype=t.mtype),0)+" +
     "COALESCE((SELECT SUM(CASE ttype WHEN 'Received' THEN qty WHEN 'Despatch' THEN -qty ELSE 0 END) FROM sp_txn WHERE material_id=m.id AND mtype=t.mtype),0)"
 
-fun save(c: Connection, site: String, tt: String, mt: String, mid: String, qty: Int, qr: List<String>) {
+fun saveBatch(c: Connection, tt: String, lines: List<Line>): String {
     c.autoCommit = false
     try {
-        c.rows("SELECT id FROM sp_material WHERE id=? FOR UPDATE", mid)
-        require(c.rows("SELECT 1 FROM sitetracker WHERE SiteID=? LIMIT 1", site).isNotEmpty()) { "Site ID not found" }
-        if (tt == "Despatch") {
-            val have = c.rows("SELECT $STOCK FROM sp_material m, (SELECT ? mtype) t WHERE m.id=?", mt, mid)[0][0].toInt()
-            require(have >= qty) { "Only $have in stock" }
+        lines.map { it.mid.toInt() }.distinct().sorted().forEach { c.rows("SELECT id FROM sp_material WHERE id=? FOR UPDATE", it) }
+        c.run("INSERT INTO sp_batch() VALUES()")
+        val batch = c.rows("SELECT LAST_INSERT_ID()")[0][0]
+        lines.forEach { l ->
+            require(c.rows("SELECT 1 FROM sitetracker WHERE SiteID=? LIMIT 1", l.site).isNotEmpty()) { "Site ID not found: ${l.site}" }
+            if (tt == "Despatch") {
+                val have = c.rows("SELECT $STOCK FROM sp_material m, (SELECT ? mtype) t WHERE m.id=?", l.mtype, l.mid)[0][0].toInt()
+                require(have >= l.qty) { "${l.site}: only $have ${l.mtype} in stock" }
+            }
+            c.run("INSERT INTO sp_txn(site_id,ttype,mtype,material_id,qty,batch_id) VALUES(?,?,?,?,?,?)", l.site, tt, l.mtype, l.mid, l.qty, batch)
+            val id = c.rows("SELECT LAST_INSERT_ID()")[0][0]
+            l.qr.forEach { c.run("INSERT INTO sp_qr VALUES(?,?)", id, it) }
         }
-        c.run("INSERT INTO sp_txn(site_id,ttype,mtype,material_id,qty) VALUES(?,?,?,?,?)", site, tt, mt, mid, qty)
-        val id = c.rows("SELECT LAST_INSERT_ID()")[0][0]
-        qr.forEach { c.run("INSERT INTO sp_qr VALUES(?,?)", id, it) }
         c.commit()
+        return batch
     } catch (e: Exception) { c.rollback(); throw e }
 }
 

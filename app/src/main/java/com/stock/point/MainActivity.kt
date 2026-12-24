@@ -1,5 +1,9 @@
 package com.stock.point
+import android.Manifest
 import android.app.DatePickerDialog
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
+import java.io.File
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -20,26 +24,52 @@ private const val NAVY = "#0D2B52"
 private val COLORS = listOf("#1E8E5A", "#C77700", "#C62828")
 
 class MainActivity : AppCompatActivity() {
-    private lateinit var page: LinearLayout
+    lateinit var page: LinearLayout
     private lateinit var title: TextView
-    private var gen = 0
+    var gen = 0
     private var ready = false
+    val cart = mutableListOf<Line>()
+    var formOpen = false
+    var editIndex = -1
+    var transType = 0
+    var savedBatch = ""
+    var whenSaved: (() -> Unit)? = null
+    private var pdfBatch = ""
+    private val photoUri by lazy { FileProvider.getUriForFile(this, "$packageName.files", File(cacheDir, "photo.jpg")) }
+    private val camera = registerForActivityResult(ActivityResultContracts.TakePicture()) { ok -> if (ok) readPhoto(photoUri) }
+    private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) camera.launch(photoUri) else toast("Camera permission needed") }
+    private val gallery = registerForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) readPhoto(uri) }
+    private val pdfSaver = registerForActivityResult(CreateDocument("application/pdf")) { uri ->
+        val id = pdfBatch
+        if (uri != null) write({ c ->
+            val rows = c.rows("SELECT t.entry_date,t.ttype,t.site_id,m.category,t.mtype,m.make,m.capacity," +
+                "(SELECT GROUP_CONCAT(qr SEPARATOR ', ') FROM sp_qr WHERE txn_id=t.id) FROM sp_txn t JOIN sp_material m ON m.id=t.material_id WHERE t.batch_id=? ORDER BY t.id", id)
+            require(rows.isNotEmpty()) { "Nothing to print" }
+            contentResolver.openOutputStream(uri)!!.use { writePdf(it, id, rows) }
+        }, "PDF saved")
+    }
+    fun downloadPdf(id: String) { pdfBatch = id; pdfSaver.launch("Transaction_$id.pdf") }
+    fun choosePhoto() {
+        AlertDialog.Builder(this).setTitle("Material photo").setItems(arrayOf("Camera", "Gallery")) { _, i ->
+            if (i == 0) permission.launch(Manifest.permission.CAMERA) else gallery.launch("image/*")
+        }.show()
+    }
     private var from = LocalDate.now().withDayOfMonth(1)
     private var to = LocalDate.now()
-    private var scanTarget: EditText? = null
-    private val scanner = registerForActivityResult(ScanContract()) { r -> r.contents?.let { scanTarget?.setText(it) } }
+    var scanTarget: EditText? = null
+    val scanner = registerForActivityResult(ScanContract()) { r -> r.contents?.let { scanTarget?.setText(it) } }
     private val saver = registerForActivityResult(CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")) { uri ->
         if (uri != null) write({ c ->
-            val data = c.rows("SELECT t.entry_date,t.site_id,t.ttype,t.mtype,m.category,m.make,m.capacity,t.qty," +
+            val data = c.rows("SELECT t.batch_id,t.entry_date,t.site_id,t.ttype,t.mtype,m.category,m.make,m.capacity,t.qty," +
                 "(SELECT GROUP_CONCAT(qr SEPARATOR ', ') FROM sp_qr WHERE txn_id=t.id) FROM sp_txn t JOIN sp_material m ON m.id=t.material_id " +
                 "WHERE t.entry_date>=? AND t.entry_date<DATE_ADD(?, INTERVAL 1 DAY) ORDER BY t.entry_date,t.id", from.toString(), to.toString())
-            val head = listOf("Entry Date", "Site ID", "Transaction", "Material Type", "Category", "Make", "Capacity", "Qty", "QR Codes")
+            val head = listOf("Transaction ID", "Entry Date", "Site ID", "Transaction", "Material Type", "Category", "Make", "Capacity", "Qty", "QR Codes")
             contentResolver.openOutputStream(uri)!!.use { writeXlsx(it, listOf(head) + data) }
         }, "Report saved")
     }
 
-    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
-    private fun shape(fill: String, stroke: String = fill) = GradientDrawable().apply {
+    fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+    fun shape(fill: String, stroke: String = fill) = GradientDrawable().apply {
         setColor(Color.parseColor(fill)); setStroke(dp(1), Color.parseColor(stroke)); cornerRadius = dp(12).toFloat()
     }
 
@@ -75,37 +105,37 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) { runOnUiThread { fail(e.message ?: "Database error") } }
         }.start()
     }
-    private fun <T> load(work: (Connection) -> T, done: (T) -> Unit) {
+    fun <T> load(work: (Connection) -> T, done: (T) -> Unit) {
         val g = gen
         task(work, { if (g == gen) toast(it) }) { if (g == gen) done(it) }
     }
-    private fun write(work: (Connection) -> Unit, ok: String, button: View? = null, after: () -> Unit = {}) {
+    fun write(work: (Connection) -> Unit, ok: String, button: View? = null, after: () -> Unit = {}) {
         val g = gen
         button?.isEnabled = false
-        task(work, { button?.isEnabled = true; toast(it) }) { button?.isEnabled = true; toast(ok); if (g == gen) after() }
+        task(work, { button?.isEnabled = true; whenSaved = null; toast(it) }) { button?.isEnabled = true; toast(ok); whenSaved?.let { it(); whenSaved = null } ?: run { if (g == gen) after() } }
     }
 
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
-    private fun <V : View> put(v: V, parent: ViewGroup = page, top: Int = 8) = v.also {
+    fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+    fun <V : View> put(v: V, parent: ViewGroup = page, top: Int = 8) = v.also {
         parent.addView(it, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top) })
     }
-    private fun card(fill: String = "#FFFFFF", parent: ViewGroup = page) = put(LinearLayout(this).apply {
+    fun card(fill: String = "#FFFFFF", parent: ViewGroup = page) = put(LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; background = shape(fill); setPadding(dp(14), dp(10), dp(14), dp(12)); elevation = dp(2).toFloat()
     }, parent, 10)
-    private fun label(s: String, size: Float = 14f, parent: ViewGroup = page, color: String = "#1C2533") =
+    fun label(s: String, size: Float = 14f, parent: ViewGroup = page, color: String = "#1C2533") =
         put(TextView(this).apply { text = s; textSize = size; setTextColor(Color.parseColor(color)) }, parent)
-    private fun button(s: String, parent: ViewGroup = page, f: (View) -> Unit) =
+    fun button(s: String, parent: ViewGroup = page, f: (View) -> Unit) =
         put(MaterialButton(this).apply { text = s; isAllCaps = false; cornerRadius = dp(12); setOnClickListener(f) }, parent)
-    private fun style(e: EditText, h: String) = e.apply { hint = h; background = shape("#FFFFFF", "#C5CEDB"); setPadding(dp(12), dp(12), dp(12), dp(12)) }
+    fun style(e: EditText, h: String) = e.apply { hint = h; background = shape("#FFFFFF", "#C5CEDB"); setPadding(dp(12), dp(12), dp(12), dp(12)) }
     private fun input(h: String, options: List<String> = emptyList()) = put(AutoCompleteTextView(this).apply {
         style(this, h); threshold = 1; setAdapter(list(options))
     })
-    private fun list(v: List<String>) = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, v)
-    private fun spinner(h: String, v: List<String> = emptyList()): Spinner {
+    fun list(v: List<String>) = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, v)
+    fun spinner(h: String, v: List<String> = emptyList()): Spinner {
         label(h, 13f, color = "#5B6778")
         return put(Spinner(this).apply { adapter = list(v); background = shape("#FFFFFF", "#C5CEDB"); setPadding(dp(4), dp(8), dp(4), dp(8)) }, top = 2)
     }
-    private fun radios(h: String, v: List<String>): RadioGroup {
+    fun radios(h: String, v: List<String>): RadioGroup {
         label(h, 13f, color = "#5B6778")
         return put(RadioGroup(this).apply {
             orientation = RadioGroup.HORIZONTAL
@@ -113,12 +143,12 @@ class MainActivity : AppCompatActivity() {
             check(1)
         }, top = 0)
     }
-    private fun pick(f: (Int) -> Unit) = object : AdapterView.OnItemSelectedListener {
+    fun pick(f: (Int) -> Unit) = object : AdapterView.OnItemSelectedListener {
         override fun onItemSelected(p: AdapterView<*>?, v: View?, i: Int, l: Long) = f(i)
         override fun onNothingSelected(p: AdapterView<*>?) {}
     }
 
-    private fun show(tab: Int) {
+    fun show(tab: Int) {
         gen++
         page.removeAllViews()
         title.text = listOf("Stock Dashboard", "Material Transaction", "Add / Update Material", "Opening Stock", "Database Connection", "Recent Transactions", "Categories")[tab]
@@ -168,7 +198,7 @@ class MainActivity : AppCompatActivity() {
         refresh = {
             val q = "%" + search.text.toString().trim() + "%"
             load({ c -> c.rows("SELECT t.id,t.entry_date,t.site_id,t.ttype,t.mtype,m.category,m.make,m.capacity,t.qty," +
-                "(SELECT GROUP_CONCAT(qr SEPARATOR ', ') FROM sp_qr WHERE txn_id=t.id) FROM sp_txn t JOIN sp_material m ON m.id=t.material_id " +
+                "(SELECT GROUP_CONCAT(qr SEPARATOR ', ') FROM sp_qr WHERE txn_id=t.id),t.batch_id FROM sp_txn t JOIN sp_material m ON m.id=t.material_id " +
                 "WHERE t.site_id LIKE ? OR EXISTS(SELECT 1 FROM sp_qr WHERE txn_id=t.id AND qr LIKE ?) ORDER BY t.entry_date DESC,t.id DESC LIMIT 30", q, q) }) { r ->
                 items.removeAllViews()
                 if (r.isEmpty()) label("No transactions found", parent = items)
@@ -177,6 +207,7 @@ class MainActivity : AppCompatActivity() {
                     val box = card(parent = items)
                     label(x[2], 18f, box, NAVY)
                     label(info, 14f, box)
+                    if (x[10].isNotEmpty()) button("PDF  •  Transaction #${x[10]}", box) { downloadPdf(x[10]) }
                     button("Delete", box) {
                         AlertDialog.Builder(this).setTitle("Delete this transaction?").setMessage("${x[2]}\n$info").setNegativeButton("Cancel", null)
                             .setPositiveButton("Delete") { _, _ -> write({ c -> delete(c, x[0]) }, "Deleted") { refresh() } }.show()
@@ -239,50 +270,6 @@ class MainActivity : AppCompatActivity() {
                 val n = qty.text.toString().toIntOrNull()
                 val id = m[mat.selectedItemPosition][0]; val t = TYPES[type.checkedRadioButtonId - 1]
                 if (n == null) toast("Enter quantity") else write({ c -> c.run("REPLACE INTO sp_opening VALUES(?,?,?)", id, t, n) }, "Saved", v) { qty.setText("") }
-            }
-        }
-    }
-
-    private fun transaction(): Unit = load({ c ->
-        c.rows("SELECT DISTINCT SiteID FROM sitetracker").map { it[0] } to c.rows("SELECT id,category,make,capacity FROM sp_material ORDER BY 2,3,4")
-    }) { (sites, m) ->
-        if (m.isEmpty()) { label("Add a material first") } else {
-            val site = input("Site ID", sites)
-            val trans = listOf("Despatch", "Received", "Others")
-            val tt = radios("Transaction Type", trans)
-            val mt = radios("Material Type", TYPES)
-            val cats = m.map { it[1] }.distinct()
-            val cat = spinner("Category", cats)
-            val make = spinner("Make")
-            val cap = spinner("Capacity")
-            val qty = spinner("Quantity", listOf("1", "2", "3"))
-            val qr = (1..3).map { i ->
-                val row = put(LinearLayout(this))
-                val e = style(EditText(this), "Material QR $i")
-                row.addView(e, LinearLayout.LayoutParams(0, -2, 1f))
-                row.addView(MaterialButton(this).apply { text = "Scan"; setOnClickListener {
-                    scanTarget = e
-                    scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setPrompt("Scan asset QR").setOrientationLocked(false))
-                } })
-                row to e
-            }
-            fun makes() = m.filter { it[1] == cat.selectedItem }
-            fun caps() { cap.adapter = list(makes().filter { it[2] == make.selectedItem }.map { it[3] }) }
-            cat.onItemSelectedListener = pick { make.adapter = list(makes().map { it[2] }.distinct()); caps() }
-            make.onItemSelectedListener = pick { caps() }
-            qty.onItemSelectedListener = pick { i -> qr.forEachIndexed { n, p -> p.first.visibility = if (n <= i) View.VISIBLE else View.GONE } }
-            button("Save Record") { v ->
-                val s = site.text.toString().trim(); val n = qty.selectedItemPosition + 1
-                val type = TYPES[mt.checkedRadioButtonId - 1]; val tr = trans[tt.checkedRadioButtonId - 1]
-                val codes = qr.take(n).map { it.second.text.toString().trim() }.filter { it.isNotEmpty() }
-                val mid = makes().firstOrNull { it[2] == make.selectedItem && it[3] == cap.selectedItem }?.get(0)
-                when {
-                    s.isEmpty() -> toast("Enter Site ID")
-                    mid == null -> toast("Select material")
-                    type == "Fresh" && codes.size != n -> toast("Scan $n QR code(s) for Fresh material")
-                    codes.distinct().size != codes.size -> toast("Same QR scanned twice")
-                    else -> write({ c -> save(c, s, tr, type, mid, n, codes) }, "Record saved", v) { show(1) }
-                }
             }
         }
     }
