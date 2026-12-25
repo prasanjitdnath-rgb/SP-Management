@@ -23,9 +23,12 @@ import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.button.MaterialButton
 import com.journeyapps.barcodescanner.*
 import java.sql.Connection
+import java.security.MessageDigest
+import android.view.inputmethod.EditorInfo
 import java.time.LocalDate
 
 private const val NAVY = "#0D2B52"
+private const val ADMIN_HASH = "3f5a606d5af36038d7917c31eacf1e9dd312fc7345ffa254e18fbd5c8b901ad6"
 private val COLORS = listOf("#1E8E5A", "#C77700", "#C62828")
 
 class MainActivity : AppCompatActivity() {
@@ -158,6 +161,28 @@ class MainActivity : AppCompatActivity() {
         if (sub.isNotEmpty()) label(sub, 13f, col, "#5B6778")
         return row
     }
+    fun searchBox(hint: String, go: () -> Unit): EditText {
+        val box = put(FrameLayout(this))
+        val e = style(EditText(this), hint).apply {
+            inputType = InputType.TYPE_CLASS_TEXT; imeOptions = EditorInfo.IME_ACTION_SEARCH; setPadding(dp(14), dp(14), dp(56), dp(14))
+            setOnEditorActionListener { _, _, _ -> go(); true }
+        }
+        box.addView(e, FrameLayout.LayoutParams(-1, dp(52)))
+        box.addView(ImageButton(this).apply {
+            setImageResource(R.drawable.a_search); contentDescription = "Search"; background = null
+            setColorFilter(Color.parseColor("#1D4ED8")); setOnClickListener { go() }
+        }, FrameLayout.LayoutParams(dp(52), dp(52), Gravity.END))
+        return e
+    }
+    fun askAdmin(msg: String, ok: () -> Unit) {
+        val e = style(EditText(this), "Admin password").apply { inputType = 129 }
+        val box = FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(e) }
+        MaterialAlertDialogBuilder(this).setTitle("Admin password required").setMessage(msg).setView(box).setNegativeButton("Cancel", null)
+            .setPositiveButton("OK") { _, _ ->
+                val hash = MessageDigest.getInstance("SHA-256").digest(e.text.toString().toByteArray()).joinToString("") { "%02x".format(it) }
+                if (hash == ADMIN_HASH) ok() else toast("Wrong password")
+            }.show()
+    }
     fun confirm(head: String, msg: String, yes: () -> Unit) {
         MaterialAlertDialogBuilder(this).setTitle(head).setMessage(msg).setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ -> yes() }.show()
     }
@@ -204,9 +229,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun dashboard() {
-        button("Export Excel Report") { exportDialog() }
         load({ c -> c.rows("SELECT m.category,m.make,m.capacity,t.mtype,$STOCK FROM sp_material m CROSS JOIN " +
-            "(SELECT 'Fresh' mtype UNION SELECT 'Refurbished' UNION SELECT 'Faulty') t ORDER BY 1,2,3") }) { r ->
+            "(SELECT 'Fresh' mtype UNION SELECT 'Refurbished' UNION SELECT 'Faulty') t ORDER BY 1,2,3,FIELD(t.mtype,'Fresh','Refurbished','Faulty')") }) { r ->
             val total = card(NAVY)
             label("Total Stock", 14f, total, "#C9D8EF")
             label("${r.sumOf { it[4].toInt() }}", 38f, total, "#FFFFFF")
@@ -222,6 +246,7 @@ class MainActivity : AppCompatActivity() {
                 label("${m[0]}  •  ${m[1]}  ${m[2]}", 16f, box, NAVY)
                 label(x.joinToString("     ") { "${it[3]}: ${it[4]}" }, 14f, box, "#5B6778")
             }
+            button("Export Excel Report") { exportDialog() }
         }
     }
 
@@ -238,9 +263,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun history() {
-        val search = input("Search Site ID or QR")
         var refresh: () -> Unit = {}
-        button("Search") { refresh() }
+        val search = searchBox("Search Site ID or QR") { refresh() }
         button("Export Excel Report") { exportDialog() }
         val items = put(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL })
         refresh = {
@@ -298,7 +322,10 @@ class MainActivity : AppCompatActivity() {
                 editId = x[0]; cat.setSelection(options.indexOf(x[1]).coerceAtLeast(0)); make.setText(x[2]); cap.setText(x[3])
             }
             iconButton(row, R.drawable.a_del, "Delete", true) {
-                confirm("Delete material?", "${x[1]} ${x[2]} ${x[3]} and its opening stock will be removed.") { write({ c -> deleteMaterial(c, x[0]) }, "Deleted") { show(2) } }
+                fun remove() = confirm("Delete material?", "${x[1]} ${x[2]} ${x[3]} and its opening stock will be removed.") { write({ c -> deleteMaterial(c, x[0]) }, "Deleted") { show(2) } }
+                load({ c -> c.rows("SELECT 1 FROM sp_opening WHERE material_id=?", x[0]) }) { o ->
+                    if (o.isEmpty()) remove() else askAdmin("This material has opening stock.") { remove() }
+                }
             }
         }
     }
@@ -325,11 +352,16 @@ class MainActivity : AppCompatActivity() {
         if (m.isEmpty()) { label("Add a material first") } else {
             val mat = spinner("Material", m.map { it[1] })
             val type = radios("Material Type", TYPES)
-            val qty = input("Opening quantity (replaces old value)").apply { inputType = InputType.TYPE_CLASS_NUMBER }
+            val qty = input("Opening quantity").apply { inputType = InputType.TYPE_CLASS_NUMBER }
             button("Save Opening Stock") { v ->
                 val n = qty.text.toString().toIntOrNull()
                 val id = m[mat.selectedItemPosition][0]; val t = TYPES[type.checkedRadioButtonId - 1]
-                if (n == null) toast("Enter quantity") else write({ c -> c.run("REPLACE INTO sp_opening VALUES(?,?,?)", id, t, n) }, "Saved", v) { qty.setText("") }
+                fun store(sql: String) = write({ c -> c.run(sql, id, t, n!!) }, "Saved", v) { qty.setText("") }
+                if (n == null) toast("Enter quantity") else load({ c -> c.rows("SELECT qty FROM sp_opening WHERE material_id=? AND mtype=?", id, t) }) { old ->
+                    // First entry is free (plain INSERT, so it can never overwrite). Changes need the admin password.
+                    if (old.isEmpty()) store("INSERT INTO sp_opening VALUES(?,?,?)")
+                    else askAdmin("Already added: ${old[0][0]}. Change to $n?") { store("REPLACE INTO sp_opening VALUES(?,?,?)") }
+                }
             }
         }
     }
