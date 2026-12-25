@@ -83,6 +83,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        transType = prefs().getInt("type", 0)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#F2F5F9")) }
         title = TextView(this).apply {
             textSize = 21f; setTextColor(Color.WHITE); setBackgroundColor(Color.parseColor(NAVY))
@@ -314,10 +315,16 @@ class MainActivity : AppCompatActivity() {
                 else c.run("UPDATE sp_material SET category=?,make=?,capacity=? WHERE id=?", a, m, k, id)
             }, "Saved", v) { show(2) }
         }
-        label("Materials", 13f, color = "#5B6778")
+        label("Press and hold a material to make it the default", 13f, color = "#5B6778")
         r.forEach { x ->
             val box = card()
-            val row = titleRow(box, "${x[2]}  ${x[3]}", x[1])
+            val isDefault = prefs().getString("def", "") == x[0]
+            val row = titleRow(box, "${x[2]}  ${x[3]}", if (isDefault) "${x[1]}  •  ★ Default" else x[1])
+            box.setOnLongClickListener {
+                // A new default also replaces each type's remembered entry, so it applies at once.
+                prefs().edit().putString("def", x[0]).remove("last0").remove("last1").remove("last2").apply()
+                toast("${x[2]} ${x[3]} is now the default"); show(2); true
+            }
             iconButton(row, R.drawable.a_edit, "Edit") {
                 editId = x[0]; cat.setSelection(options.indexOf(x[1]).coerceAtLeast(0)); make.setText(x[2]); cap.setText(x[3])
             }

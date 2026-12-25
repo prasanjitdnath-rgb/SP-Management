@@ -32,7 +32,7 @@ fun MainActivity.transaction() {
     val tt = radios("Transaction Type", TRANS)
     tt.check(transType + 1)
     var onType: () -> Unit = {}
-    tt.setOnCheckedChangeListener { _, id -> transType = id - 1; onType() }
+    tt.setOnCheckedChangeListener { _, id -> transType = id - 1; prefs().edit().putInt("type", transType).apply(); onType() }
     cart.forEachIndexed { i, l ->
         val box = card()
         val row = titleRow(box, l.site.ifEmpty { "Site ID missing" },
@@ -59,18 +59,20 @@ fun MainActivity.transaction() {
             }
         }
     }
-    button("Cancel Transaction") { cart.clear(); formOpen = false; show(1) }
+    if (!formOpen) button("Cancel Transaction") { cancelTxn() }
 }
+
+fun MainActivity.prefs() = getSharedPreferences("ui", 0)
+private fun MainActivity.cancelTxn() { cart.clear(); formOpen = false; editIndex = -1; show(1) }
 
 private fun MainActivity.lineForm(bind: (() -> Unit) -> Unit): Unit = load({ c ->
     c.rows("SELECT DISTINCT SiteID FROM sitetracker").map { it[0] } to c.rows("SELECT id,category,make,capacity FROM sp_material ORDER BY 2,3,4")
 }) { (sites, m) ->
-    if (m.isEmpty()) { label("Add a material first"); return@load }
+    if (m.isEmpty()) { label("Add a material first"); button("Cancel Transaction") { cancelTxn() }; return@load }
     val d = cart.getOrNull(editIndex)
-    val site = codeField("Site ID (camera reads material photo)", "Type Site ID...", R.drawable.i_box, sites + "SRN") { choosePhoto() }.second
+    val site = codeField("Site ID (camera reads material photo)", "Type Site ID...", R.drawable.a_edit, sites + "SRN") { choosePhoto() }.second
     site.setText(d?.site ?: "")
     val mt = radios("Material Type", TYPES)
-    d?.let { mt.check(TYPES.indexOf(it.mtype) + 1) }
     // SRN is the default Site ID when faulty scrap leaves the stock point.
     fun srn() {
         val scrap = transType == 0 && mt.checkedRadioButtonId == 3
@@ -78,8 +80,6 @@ private fun MainActivity.lineForm(bind: (() -> Unit) -> Unit): Unit = load({ c -
         else if (!scrap && site.text.toString() == "SRN") site.setText("", false)
     }
     mt.setOnCheckedChangeListener { _, _ -> srn() }
-    bind { srn() }
-    srn()
     val cats = m.map { it[1] }.distinct()
     val cat = spinner("Category", cats)
     val make = spinner("Make")
@@ -94,20 +94,38 @@ private fun MainActivity.lineForm(bind: (() -> Unit) -> Unit): Unit = load({ c -
         e = f.second; e.setText(d?.qr?.getOrNull(i - 1) ?: "")
         f
     }
+    var wantMake = ""
+    var wantCap = ""
     fun makes() = m.filter { it[1] == cat.selectedItem }
     fun caps() {
         val v = makes().filter { it[2] == make.selectedItem }.map { it[3] }
-        cap.adapter = list(v); cap.setSelection(v.indexOf(d?.cap).coerceAtLeast(0))
+        cap.adapter = list(v); cap.setSelection(v.indexOf(wantCap).coerceAtLeast(0))
     }
-    cat.onItemSelectedListener = pick {
+    fun fillMakes() {
         val v = makes().map { it[2] }.distinct()
-        make.adapter = list(v); make.setSelection(v.indexOf(d?.make).coerceAtLeast(0)); caps()
+        make.adapter = list(v); make.setSelection(v.indexOf(wantMake).coerceAtLeast(0)); caps()
     }
+    cat.onItemSelectedListener = pick { fillMakes() }
     make.onItemSelectedListener = pick { caps() }
     qty.onItemSelectedListener = pick { i -> qr.forEachIndexed { n, p -> p.first.visibility = if (n <= i) View.VISIBLE else View.GONE } }
-    cat.setSelection(cats.indexOf(d?.cat).coerceAtLeast(0))
-    qty.setSelection((d?.qty ?: 1) - 1)
-    button("Add to List") {
+    fun prefill() {
+        val last = prefs().getString("last$transType", "")!!.split("|")
+        val def = prefs().getString("def", "")!!
+        val wantId = d?.mid?.ifEmpty { def } ?: if (last.size == 3) last[0] else def
+        val row = m.find { it[0] == wantId }
+        wantMake = row?.get(2) ?: ""; wantCap = row?.get(3) ?: ""
+        val type = d?.mtype ?: last.getOrNull(1) ?: TYPES[0]
+        mt.check(TYPES.indexOf(type) + 1)
+        cat.setSelection(cats.indexOf(row?.get(1)).coerceAtLeast(0))
+        fillMakes()
+        qty.setSelection((d?.qty ?: last.getOrNull(2)?.toIntOrNull() ?: 1) - 1)
+    }
+    bind { if (d == null) prefill(); srn() }
+    prefill()
+    srn()
+    val actions = put(LinearLayout(this))
+    button("Cancel", actions) { cancelTxn() }.layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(10) }
+    val add = button("Add to List", actions) {
         val s = site.text.toString().trim(); val n = qty.selectedItemPosition + 1
         val type = TYPES[mt.checkedRadioButtonId - 1]
         val codes = qr.take(n).map { it.second.text.toString().trim() }.filter { it.isNotEmpty() }
@@ -119,8 +137,10 @@ private fun MainActivity.lineForm(bind: (() -> Unit) -> Unit): Unit = load({ c -
             else -> {
                 val l = Line(s, x[0], x[1], x[2], x[3], type, n, codes)
                 if (editIndex in cart.indices) cart[editIndex] = l else cart.add(l)
+                prefs().edit().putString("last$transType", "${x[0]}|$type|$n").apply()
                 formOpen = false; editIndex = -1; show(1)
             }
         }
     }
+    add.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
 }
