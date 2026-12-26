@@ -50,7 +50,7 @@ class MainActivity : AppCompatActivity() {
     private val pdfSaver = registerForActivityResult(CreateDocument("application/pdf")) { uri ->
         val id = pdfBatch
         if (uri != null) write({ c ->
-            val rows = c.rows("SELECT t.entry_date,t.ttype,t.site_id,m.category,t.mtype,m.make,m.capacity," +
+            val rows = c.rows("SELECT t.entry_date,t.ttype,t.site_id,m.category,t.mtype,m.make,m.capacity,t.qty," +
                 "(SELECT GROUP_CONCAT(qr SEPARATOR ', ') FROM sp_qr WHERE txn_id=t.id) FROM sp_txn t JOIN sp_material m ON m.id=t.material_id WHERE t.batch_id=? ORDER BY t.id", id)
             require(rows.isNotEmpty()) { "Nothing to print" }
             contentResolver.openOutputStream(uri)!!.use { writePdf(it, id, rows) }
@@ -100,7 +100,7 @@ class MainActivity : AppCompatActivity() {
             .forEach { nav.menu.add(0, it.first, 0, it.second).setIcon(it.third) }
         nav.labelVisibilityMode = 1
         nav.setBackgroundColor(Color.WHITE)
-        nav.setOnItemSelectedListener { show(it.itemId); scroll.scrollTo(0, 0); true }
+        nav.setOnItemSelectedListener { savedBatch = ""; show(it.itemId); scroll.scrollTo(0, 0); true }
         root.addView(nav); setContentView(root)
         show(if (getSharedPreferences("db", 0).getString("Host", "").isNullOrEmpty()) 4 else 0)
     }
@@ -142,7 +142,7 @@ class MainActivity : AppCompatActivity() {
             "Categories" in s -> R.drawable.a_edit; "+" in s -> R.drawable.a_plus; else -> R.drawable.a_check
         })
         iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
-        val main = listOf("Submit", "Save", "Add Transaction", "Add to List", "Download").any { it in s }
+        val main = listOf("Submit", "Save", "New Transaction", "Add to List", "Download").any { it in s }
         val (bg, fg) = if (main) "#1D4ED8" to "#FFFFFF" else if ("Cancel" in s) "#FDECEC" to "#B42318" else "#E8EFFD" to "#1D4ED8"
         backgroundTintList = ColorStateList.valueOf(Color.parseColor(bg))
         setTextColor(Color.parseColor(fg)); iconTint = ColorStateList.valueOf(Color.parseColor(fg))
@@ -360,16 +360,32 @@ class MainActivity : AppCompatActivity() {
             val mat = spinner("Material", m.map { it[1] })
             val type = radios("Material Type", TYPES)
             val qty = input("Opening quantity").apply { inputType = InputType.TYPE_CLASS_NUMBER }
+            var refresh: () -> Unit = {}
             button("Save Opening Stock") { v ->
                 val n = qty.text.toString().toIntOrNull()
                 val id = m[mat.selectedItemPosition][0]; val t = TYPES[type.checkedRadioButtonId - 1]
-                fun store(sql: String) = write({ c -> c.run(sql, id, t, n!!) }, "Saved", v) { qty.setText("") }
+                fun store(sql: String) = write({ c -> c.run(sql, id, t, n!!) }, "Saved", v) { qty.setText(""); refresh() }
                 if (n == null) toast("Enter quantity") else load({ c -> c.rows("SELECT qty FROM sp_opening WHERE material_id=? AND mtype=?", id, t) }) { old ->
                     // First entry is free (plain INSERT, so it can never overwrite). Changes need the admin password.
                     if (old.isEmpty()) store("INSERT INTO sp_opening VALUES(?,?,?)")
                     else askAdmin("Already added: ${old[0][0]}. Change to $n?") { store("REPLACE INTO sp_opening VALUES(?,?,?)") }
                 }
             }
+            label("Opening Stock Quantity", 13f, color = "#5B6778")
+            val stock = put(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL })
+            refresh = {
+                load({ c -> c.rows("SELECT m.id,m.category,m.make,m.capacity,o.mtype,o.qty FROM sp_material m " +
+                    "LEFT JOIN sp_opening o ON o.material_id=m.id ORDER BY m.category,m.make,m.capacity") }) { r ->
+                    stock.removeAllViews()
+                    r.groupBy { it[0] }.values.forEach { x ->
+                        val box = card(parent = stock)
+                        val total = x.sumOf { it[5].toIntOrNull() ?: 0 }
+                        titleRow(box, "${x[0][2]}  ${x[0][3]}", "${x[0][1]}  •  Total $total")
+                        label(TYPES.joinToString("     ") { t -> "$t: ${x.firstOrNull { it[4] == t }?.get(5) ?: "–"}" }, 14f, box)
+                    }
+                }
+            }
+            refresh()
         }
     }
 

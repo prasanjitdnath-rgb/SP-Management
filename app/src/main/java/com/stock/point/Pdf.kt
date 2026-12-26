@@ -5,11 +5,11 @@ import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Locale
 
-// row: date, type, site, category, material type, make, capacity, qr
+// row: date, type, site, category, material type, make, capacity, qty, qr
 fun writePdf(out: OutputStream, id: String, rows: List<List<String>>) {
     val doc = PdfDocument()
     val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    val x = floatArrayOf(30f, 70f, 160f, 260f, 350f, 440f, 530f, 812f)
+    val x = floatArrayOf(30f, 70f, 160f, 260f, 350f, 440f, 520f, 565f, 812f)
     val date = SimpleDateFormat("dd-MMM-yy", Locale.US).format(SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(rows[0][0].take(10))!!)
     var n = 0
     var page: PdfDocument.Page? = null
@@ -39,12 +39,14 @@ fun writePdf(out: OutputStream, id: String, rows: List<List<String>>) {
         text("Transaction Type:  ${rows[0][1]}", 30f, 82f); text("Transaction ID:  $id", 520f, 82f, 11f, true)
         text("Date:  $date", 30f, 104f); text("Material Movement By ______________________", 520f, 104f)
         y = 120f
-        row(listOf("SL No", "Site ID", "Category", "Type", "Make", "Capacity", "QR Code"), true)
+        row(listOf("SL No", "Site ID", "Category", "Type", "Make", "Capacity", "Qty", "QR Code"), true)
     }
     newPage()
     rows.forEachIndexed { i, r ->
-        if (y + 8 + 14 * r[7].split(", ").size > 565) newPage()
-        row(listOf("${i + 1}", r[2], r[3], r[4], r[5], r[6], r[7]), false)
+        if (y + 8 + 14 * r[8].split(", ").size > 565) newPage()
+        row(listOf("${i + 1}", r[2], r[3], r[4], r[5], r[6], r[7], r[8]), false)
     }
+    if (y + 24 > 580) newPage()
+    text("Total Qty:  ${rows.sumOf { it[7].toInt() }}", 30f, y + 20, 12f, true)
     doc.finishPage(page!!); doc.writeTo(out); doc.close()
 }

@@ -21,12 +21,10 @@ fun MainActivity.codeField(title: String, hint: String, icon: Int, options: List
 }
 
 fun MainActivity.transaction() {
+    if (cart.isEmpty() && savedBatch.isEmpty()) formOpen = true
     if (savedBatch.isNotEmpty()) {
         label("Transaction #$savedBatch saved", 20f)
-        button("Download PDF") { downloadPdf(savedBatch) }
-    }
-    if (cart.isEmpty() && !formOpen) {
-        button("+ Add Transaction") { savedBatch = ""; formOpen = true; editIndex = -1; show(1) }
+        pair("Download PDF", { downloadPdf(savedBatch) }, "+ Add New Transaction", { savedBatch = ""; formOpen = true; editIndex = -1; show(1) })
         return
     }
     val tt = radios("Transaction Type", TRANS)
@@ -42,9 +40,8 @@ fun MainActivity.transaction() {
         if (l.qr.isNotEmpty()) label("QR: ${l.qr.joinToString()}", 13f, box, "#5B6778")
     }
     if (formOpen) lineForm { onType = it } else {
-        button("+ Add More") { formOpen = true; editIndex = -1; show(1) }
-        button("Photo Auto-Fill") { choosePhoto() }
-        button("Submit / Save") { v ->
+        pair("+ Add More", { formOpen = true; editIndex = -1; show(1) }, "Photo Auto-Fill", { choosePhoto() })
+        pair("Cancel Transaction", { cancelTxn() }, "Save", { v ->
             val codes = cart.flatMap { it.qr }
             val bad = cart.indexOfFirst { it.site.isEmpty() || it.mid.isEmpty() || (it.mtype == "Fresh" && it.qr.size != it.qty) }
             when {
@@ -57,11 +54,19 @@ fun MainActivity.transaction() {
                     write({ c -> id = saveBatch(c, type, items) }, "Saved", v)
                 }
             }
-        }
+        })
     }
-    if (!formOpen) button("Cancel Transaction") { cancelTxn() }
 }
 
+fun MainActivity.pair(a: String, onA: (View) -> Unit, b: String, onB: (View) -> Unit) {
+    val row = put(LinearLayout(this))
+    listOf(a to onA, b to onB).forEachIndexed { i, (s, f) ->
+        button(s, row, f).apply {
+            textSize = 13f; setPadding(dp(8), 0, dp(8), 0)
+            layoutParams = LinearLayout.LayoutParams(0, dp(56), 1f).apply { marginStart = if (i == 1) dp(10) else 0 }
+        }
+    }
+}
 fun MainActivity.prefs() = getSharedPreferences("ui", 0)
 private fun MainActivity.cancelTxn() { cart.clear(); formOpen = false; editIndex = -1; show(1) }
 
