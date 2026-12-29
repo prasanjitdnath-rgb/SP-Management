@@ -2,7 +2,6 @@ package com.stock.point
 import android.graphics.Color
 import android.view.View
 import android.widget.*
-import com.journeyapps.barcodescanner.ScanOptions
 
 data class Line(val site: String, val mid: String, val cat: String, val make: String, val cap: String, val mtype: String, val qty: Int, val qr: List<String>)
 val TRANS = listOf("Despatch", "Received", "Others")
@@ -73,7 +72,7 @@ fun MainActivity.prefs() = getSharedPreferences("ui", 0)
 private fun MainActivity.cancelTxn() { cart.clear(); formOpen = false; editIndex = -1; show(1) }
 
 private fun MainActivity.lineForm(bind: (() -> Unit) -> Unit): Unit = load({ c ->
-    c.rows("SELECT DISTINCT SiteID FROM sitetracker").map { it[0] } to c.rows("SELECT id,category,make,capacity FROM sp_material ORDER BY 2,3,4")
+    sites(c) to c.rows("SELECT id,category,make,capacity FROM sp_material ORDER BY 2,3,4")
 }) { (sites, m) ->
     if (m.isEmpty()) { label("Add a material first"); button("Cancel Transaction") { cancelTxn() }; return@load }
     val d = cart.getOrNull(editIndex)
@@ -102,7 +101,7 @@ private fun MainActivity.lineForm(bind: (() -> Unit) -> Unit): Unit = load({ c -
         lateinit var e: AutoCompleteTextView
         val f = codeField("QR Code / Barcode $i", "TYPE OR SCAN...", R.drawable.i_qr, emptyList(), "Scan QR") {
             scanTarget = e
-            scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE, ScanOptions.CODE_128, ScanOptions.CODE_39).setOrientationLocked(false))
+            scanner.launch(scanOptions())
         }
         e = f.second; e.setText(d?.qr?.getOrNull(i - 1) ?: "")
         f

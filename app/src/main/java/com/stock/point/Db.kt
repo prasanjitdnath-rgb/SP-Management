@@ -10,7 +10,7 @@ fun connect(c: Context): Connection {
     require(g("Host").isNotEmpty()) { "Set the MySQL connection in Settings" }
     Class.forName("com.mysql.jdbc.Driver")
     return DriverManager.getConnection("jdbc:mysql://${g("Host")}:${g("Port").ifEmpty { "3306" }}/${g("Database")}" +
-        "?useSSL=false&characterEncoding=utf8&connectTimeout=8000&socketTimeout=20000", g("User"), g("Password"))
+        "?useSSL=false&characterEncoding=utf8&cachePrepStmts=true&cacheResultSetMetadata=true&tcpNoDelay=true&connectTimeout=8000&socketTimeout=20000", g("User"), g("Password"))
 }
 
 fun Connection.run(sql: String, vararg a: Any): Int = prepareStatement(sql).use { s ->
@@ -35,6 +35,10 @@ fun createTables(c: Connection) {
     c.run("CREATE TABLE IF NOT EXISTS sp_batch(id INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB")
     if (c.rows("SHOW COLUMNS FROM sp_txn LIKE 'batch_id'").isEmpty()) c.run("ALTER TABLE sp_txn ADD batch_id INT NULL")
     c.run("CREATE TABLE IF NOT EXISTS sp_qr(txn_id INT, qr VARCHAR(255)) ENGINE=InnoDB")
+    listOf(Triple("sp_txn", "ix_stock", "material_id,mtype"), Triple("sp_txn", "ix_batch", "batch_id"), Triple("sp_qr", "ix_txn", "txn_id")).forEach { (t, n, cols) ->
+        // Speed-up only: skipped if the database user may not create indexes.
+        runCatching { if (c.rows("SHOW INDEX FROM $t WHERE Key_name=?", n).isEmpty()) c.run("CREATE INDEX $n ON $t($cols)") }
+    }
 }
 
 const val STOCK = "COALESCE((SELECT qty FROM sp_opening WHERE material_id=m.id AND mtype=t.mtype),0)+" +
@@ -99,3 +103,14 @@ fun renameCategory(c: Connection, id: String, name: String) {
         c.commit()
     } catch (e: Exception) { c.rollback(); throw e }
 }
+
+private var siteList = emptyList<String>()
+private var siteTime = 0L
+// Site suggestions are cached for 10 minutes; Save still checks the database.
+fun sites(c: Connection): List<String> {
+    if (siteList.isEmpty() || System.currentTimeMillis() - siteTime > 600_000) {
+        siteList = c.rows("SELECT DISTINCT SiteID FROM sitetracker").map { it[0] }; siteTime = System.currentTimeMillis()
+    }
+    return siteList
+}
+fun clearSites() { siteList = emptyList() }

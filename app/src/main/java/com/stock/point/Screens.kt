@@ -29,7 +29,10 @@ fun MainActivity.dashboard(): Unit = load({ c -> c.rows("SELECT m.category,m.mak
     val search = searchBox("Search by make, category or capacity") { refresh() }
     val items = put(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL })
     refresh = {
-        items.removeAllViews()
+        items.removeAllViews(); chips.removeAllViews()
+        (listOf("All") + r.map { it[0] }.distinct()).forEach { c ->
+            pill(chips, c, if (c == homeCat) "#1E3A8A" else "#0F1B33", if (c == homeCat) "#DBE7FF" else "#FFFFFF") { homeCat = c; refresh() }
+        }
         val q = search.text.toString().trim()
         r.groupBy { it.take(3) }.filter { (m, _) -> (homeCat == "All" || m[0] == homeCat) && m.joinToString(" ").contains(q, true) }.forEach { (m, x) ->
             val row = hbox(card(parent = items), 0).apply { gravity = Gravity.TOP }
@@ -46,11 +49,7 @@ fun MainActivity.dashboard(): Unit = load({ c -> c.rows("SELECT m.category,m.mak
         }
     }
     search.doAfterTextChanged { refresh() }
-    (listOf("All") + r.map { it[0] }.distinct()).forEach { c ->
-        pill(chips, c, if (c == homeCat) "#1E3A8A" else "#0F1B33", if (c == homeCat) "#DBE7FF" else "#FFFFFF") { homeCat = c; show(0) }
-    }
     refresh()
-    button("Export Excel Report") { exportDialog() }
 }
 
 fun MainActivity.history() {
@@ -60,7 +59,6 @@ fun MainActivity.history() {
     val chips = hbox(page)
     val search = searchBox("Search Site ID or QR...") { refresh() }
     search.setText(historyQuery); historyQuery = ""
-    button("Export Excel Report") { exportDialog() }
     val bar = hbox(page, 14)
     val items = put(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL })
     var newest = true
@@ -73,7 +71,7 @@ fun MainActivity.history() {
             "ON z.k=COALESCE(t.batch_id,-t.id) ORDER BY t.id DESC", q, q) }) { r ->
             chips.removeAllViews(); bar.removeAllViews(); items.removeAllViews()
             val groups = r.groupBy { it[0] }.entries.toList().let { if (newest) it else it.reversed() }
-            pill(chips, "${groups.count { it.value[0][4] == "Despatch" }} Despatched", icon = R.drawable.a_export)
+            pill(chips, "${groups.count { it.value[0][4] == "Despatch" }} Despatched", icon = R.drawable.i_box)
             pill(chips, "${periods[period]} ▾", "#0F1B33", "#FFFFFF") { period = (period + 1) % 4; refresh() }
             text(bar, "Transactions (${groups.size})", 16f, bold = true).layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
             pill(bar, if (newest) "Latest first ▾" else "Oldest first ▴") { newest = !newest; refresh() }
@@ -113,7 +111,7 @@ fun MainActivity.history() {
                     text(info, x[3], 15f, bold = true)
                     text(info, "${x[5]} • ${x[6]} ${x[7]} ${x[8]}" + if (x[10].isEmpty()) "" else "\nQR: ${x[10]}", 12f, "#5B6778")
                     pill(row, "Qty ${x[9]}")
-                    if (lines.size > 1) iconButton(row, R.drawable.a_close, "Delete item", true) { remove(listOf(x)) }
+                    if (lines.size > 1) iconButton(row, R.drawable.a_del, "Delete item", true, 32) { remove(listOf(x)) }
                 }
             }
         }
@@ -125,18 +123,17 @@ fun MainActivity.material(): Unit = load({ c ->
     c.rows("SELECT name FROM sp_category ORDER BY name").map { it[0] } to c.rows("SELECT id,category,make,capacity FROM sp_material ORDER BY category,make,capacity")
 }) { (names, r) ->
     var editId: String? = null
-    button("Add / Edit Categories  (${names.size})") { show(6) }
     val form = card()
     text(form, "NEW MATERIAL", 13f, "#5B6778", true)
     val options = listOf("Select Category") + names
     val cat = spinner("Category", options, form)
-    pill(hbox(form, 6), "+ Quick Add", "#1D4ED8", "#E8EFFD") {
+    pill(hbox(form, 6), "+ Quick Add  (hold to rename)", "#1D4ED8", "#E8EFFD") {
         val e = style(EditText(this), "Category name")
         MaterialAlertDialogBuilder(this).setTitle("New category").setView(e).setNegativeButton("Cancel", null).setPositiveButton("Add") { _, _ ->
             val n = e.text.toString().trim()
             if (n.isNotEmpty()) write({ c -> c.run("INSERT INTO sp_category(name) VALUES(?)", n) }, "Added") { show(2) }
         }.show()
-    }
+    }.setOnLongClickListener { show(6); true }
     val make = input("Make (e.g., Delta, Exide)", parent = form)
     val makes = hbox(form, 6)
     listOf("Delta", "Exide", "Intelux", "Vertiv").forEach { m -> pill(makes, m) { make.setText(m) } }

@@ -23,6 +23,8 @@ import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.button.MaterialButton
 import com.journeyapps.barcodescanner.*
 import java.sql.Connection
+import java.sql.SQLException
+import java.util.concurrent.Executors
 import android.app.KeyguardManager
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -33,7 +35,6 @@ import java.time.LocalDate
 
 const val NAVY = "#0D2B52"
 private const val ADMIN_HASH = "3f5a606d5af36038d7917c31eacf1e9dd312fc7345ffa254e18fbd5c8b901ad6"
-private val COLORS = listOf("#1E8E5A", "#C77700", "#C62828")
 
 class MainActivity : AppCompatActivity() {
     lateinit var page: LinearLayout
@@ -95,6 +96,18 @@ class MainActivity : AppCompatActivity() {
         setColor(Color.parseColor(fill)); setStroke(dp(1), Color.parseColor(stroke)); cornerRadius = dp(12).toFloat()
     }
 
+    private val stockSaver = registerForActivityResult(CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")) { uri ->
+        if (uri != null) write({ c ->
+            val rows = c.rows("SELECT m.category,m.make,m.capacity,t.mtype,$STOCK FROM sp_material m CROSS JOIN " +
+                "(SELECT 'Fresh' mtype UNION SELECT 'Refurbished' UNION SELECT 'Faulty') t ORDER BY 1,2,3")
+            val data = rows.groupBy { it.take(3) }.map { (k, x) ->
+                val q = TYPES.map { t -> x.first { it[3] == t }[4].toInt() }
+                k + q.map { "$it" } + "${q.sum()}"
+            }
+            contentResolver.openOutputStream(uri)!!.use { writeXlsx(it, listOf(listOf("Category", "Make", "Capacity") + TYPES + "Total") + data, "Available Stock") }
+        }, "Stock report saved")
+    }
+
     private fun unlock(root: View) {
         val auth = BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
         if (!(getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isDeviceSecure) {
@@ -140,14 +153,35 @@ class MainActivity : AppCompatActivity() {
     }
 
     // Results for a page the user has already left are dropped, so pages never mix.
-    private fun <T> task(work: (Connection) -> T, fail: (String) -> Unit, done: (T) -> Unit) {
-        Thread {
-            try {
-                val r = connect(this).use { c -> if (!ready) { createTables(c); ready = true }; work(c) }
-                runOnUiThread { done(r) }
-            } catch (e: Exception) { runOnUiThread { fail(e.message ?: "Database error") } }
-        }.start()
+    private val io = Executors.newSingleThreadExecutor()
+    private var conn: Connection? = null
+    private var lastUse = 0L
+    private fun connection(): Connection {
+        val c = conn
+        // Only ping the server after an idle gap, so normal taps cost no extra round trip.
+        if (c != null && !c.isClosed && (System.currentTimeMillis() - lastUse < 30_000 || c.isValid(3))) return c
+        runCatching { c?.close() }
+        return connect(this).also { conn = it }
     }
+    private fun drop() { runCatching { conn?.close() }; conn = null }
+    private fun <T> task(work: (Connection) -> T, fail: (String) -> Unit, done: (T) -> Unit) {
+        io.execute {
+            try {
+                if (!ready) drop()
+                val c = connection()
+                if (!ready) { createTables(c); ready = true }
+                val r = work(c)
+                runOnUiThread { done(r) }
+            } catch (e: Exception) {
+                if (e is SQLException) drop()
+                runOnUiThread { fail(e.message ?: "Database error") }
+            } finally {
+                runCatching { conn?.let { if (!it.autoCommit) it.autoCommit = true } }
+                lastUse = System.currentTimeMillis()
+            }
+        }
+    }
+    override fun onDestroy() { io.execute { drop() }; io.shutdown(); super.onDestroy() }
     fun <T> load(work: (Connection) -> T, done: (T) -> Unit) {
         val g = gen
         task(work, { if (g == gen) toast(it) }) { if (g == gen) done(it) }
@@ -171,9 +205,9 @@ class MainActivity : AppCompatActivity() {
     fun button(s: String, parent: ViewGroup = page, f: (View) -> Unit) = put(MaterialButton(this).apply {
         text = s.removePrefix("+ "); isAllCaps = false; letterSpacing = 0f; textSize = 15f; cornerRadius = dp(14); minHeight = dp(52); setOnClickListener(f)
         setIconResource(when {
-            "PDF" in s -> R.drawable.a_pdf; "Export" in s -> R.drawable.a_export; "Photo" in s -> R.drawable.i_cam
+            "PDF" in s -> R.drawable.a_pdf; "Photo" in s -> R.drawable.i_cam
             "Cancel" in s -> R.drawable.a_close; "Search" in s -> R.drawable.a_search; "Back" in s -> R.drawable.a_back
-            "Categories" in s -> R.drawable.a_edit; "+" in s -> R.drawable.a_plus; else -> R.drawable.a_check
+            "+" in s -> R.drawable.a_plus; else -> R.drawable.a_check
         })
         iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
         val main = listOf("Submit", "Save", "New Transaction", "Add to List", "Download").any { it in s }
@@ -181,11 +215,12 @@ class MainActivity : AppCompatActivity() {
         backgroundTintList = ColorStateList.valueOf(Color.parseColor(bg))
         setTextColor(Color.parseColor(fg)); iconTint = ColorStateList.valueOf(Color.parseColor(fg))
     }, parent)
-    fun iconButton(parent: ViewGroup, icon: Int, desc: String, danger: Boolean = false, f: () -> Unit) {
+    fun iconButton(parent: ViewGroup, icon: Int, desc: String, danger: Boolean = false, size: Int = 44, f: () -> Unit) {
         parent.addView(ImageButton(this).apply {
             setImageResource(icon); contentDescription = desc; background = shape(if (danger) "#FDECEC" else "#E8EFFD")
             setColorFilter(Color.parseColor(if (danger) "#B42318" else "#1D4ED8")); setOnClickListener { f() }
-        }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) })
+            if (size < 44) { scaleType = ImageView.ScaleType.FIT_CENTER; setPadding(dp(8), dp(8), dp(8), dp(8)) }
+        }, LinearLayout.LayoutParams(dp(size), dp(size)).apply { marginStart = dp(8) })
     }
     // Text on the left, room for icon buttons on the right.
     fun titleRow(parent: ViewGroup, head: String, sub: String): LinearLayout {
@@ -271,7 +306,8 @@ class MainActivity : AppCompatActivity() {
         fun action(icon: Int, desc: String, f: () -> Unit) = header.addView(ImageButton(this).apply {
             setImageResource(icon); setColorFilter(Color.WHITE); background = null; contentDescription = desc; setOnClickListener { f() }
         }, dp(44), dp(56))
-        if (tab == 0) action(R.drawable.i_qr, "Scan to search") { headerScan = true; scanner.launch(ScanOptions().setOrientationLocked(false)) }
+        if (tab == 0) action(R.drawable.a_export, "Download available stock") { stockSaver.launch("Available_Stock_${LocalDate.now()}.xlsx") }
+        if (tab == 0) action(R.drawable.i_qr, "Scan to search") { headerScan = true; scanner.launch(scanOptions()) }
         if (tab == 1) action(R.drawable.a_hist, "History") { nav?.selectedItemId = 5 }
         if (tab == 5) action(R.drawable.a_export, "Export") { exportDialog() }
         title.text = listOf("Stock Dashboard", "Material Transaction", "Add / Update Material", "Opening Stock", "Database Connection", "Recent Transactions", "Categories")[tab]
@@ -315,9 +351,12 @@ class MainActivity : AppCompatActivity() {
         }
         button("Save and Connect") { v ->
             p.edit().apply { f.forEach { (k, x) -> putString(k, x.text.toString().trim()) } }.apply()
-            ready = false
+            ready = false; clearSites()
             write({ c -> c.rows("SELECT SiteID FROM sitetracker LIMIT 1") }, "Connected", v) { show(0) }
         }
         label("To open this page later, press and hold the blue title bar.", color = "#5B6778")
     }
 }
+
+fun scanOptions(): ScanOptions = ScanOptions().setCaptureActivity(PortraitCapture::class.java).setOrientationLocked(true).setBeepEnabled(true)
+    .setDesiredBarcodeFormats(ScanOptions.QR_CODE, ScanOptions.CODE_128, ScanOptions.CODE_39).setPrompt("Hold the code inside the frame")

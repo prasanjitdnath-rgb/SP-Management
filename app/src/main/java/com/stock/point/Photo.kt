@@ -26,7 +26,7 @@ private fun oneOff(a: String, b: String): Boolean {
 fun MainActivity.readPhoto(uri: Uri) {
     toast("Reading photo…")
     load({ c ->
-        val sites = c.rows("SELECT DISTINCT SiteID FROM sitetracker").map { it[0] }.filter { norm(it).length >= 4 }.associateBy { norm(it) }
+        val sites = sites(c).filter { norm(it).length >= 4 }.associateBy { norm(it) }
         val mats = c.rows("SELECT id,category,make,capacity FROM sp_material")
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it, null, o) }
