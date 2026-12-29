@@ -164,7 +164,7 @@ class MainActivity : AppCompatActivity() {
         return connect(this).also { conn = it }
     }
     private fun drop() { runCatching { conn?.close() }; conn = null }
-    private fun <T> task(work: (Connection) -> T, fail: (String) -> Unit, done: (T) -> Unit) {
+    fun <T> task(work: (Connection) -> T, fail: (String) -> Unit, done: (T) -> Unit) {
         io.execute {
             try {
                 if (!ready) drop()

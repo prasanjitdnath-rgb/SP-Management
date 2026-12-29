@@ -48,15 +48,9 @@ fun saveBatch(c: Connection, tt: String, lines: List<Line>): String {
     c.autoCommit = false
     try {
         lines.map { it.mid.toInt() }.distinct().sorted().forEach { c.rows("SELECT id FROM sp_material WHERE id=? FOR UPDATE", it) }
-        c.run("INSERT INTO sp_batch() VALUES()")
-        val batch = c.rows("SELECT LAST_INSERT_ID()")[0][0]
+        val batch = c.rows("SELECT COALESCE(MAX(id),0)+1 FROM sp_batch FOR UPDATE")[0][0]
+        c.run("INSERT INTO sp_batch(id) VALUES(?)", batch)
         lines.forEach { l ->
-            if (l.site.equals("SRN", true)) require(tt == "Despatch" && l.mtype == "Faulty") { "SRN is only for Despatch of Faulty scrap" }
-            else require(c.rows("SELECT 1 FROM sitetracker WHERE SiteID=? LIMIT 1", l.site).isNotEmpty()) { "Site ID not found: ${l.site}" }
-            if (tt == "Despatch") {
-                val have = c.rows("SELECT $STOCK FROM sp_material m, (SELECT ? mtype) t WHERE m.id=?", l.mtype, l.mid)[0][0].toInt()
-                require(have >= l.qty) { "${l.site}: only $have ${l.mtype} in stock" }
-            }
             c.run("INSERT INTO sp_txn(site_id,ttype,mtype,material_id,qty,batch_id) VALUES(?,?,?,?,?,?)", l.site, tt, l.mtype, l.mid, l.qty, batch)
             val id = c.rows("SELECT LAST_INSERT_ID()")[0][0]
             l.qr.forEach { c.run("INSERT INTO sp_qr VALUES(?,?)", id, it) }
@@ -75,10 +69,12 @@ fun delete(c: Connection, ids: List<String>, admin: Boolean) {
         if (!admin) require(ids.all { c.rows("SELECT 1 FROM sp_txn WHERE id=? AND entry_date<NOW()-INTERVAL 1 DAY", it).isEmpty() }) {
             "Older than 1 day: refresh and enter the admin password"
         }
+        fun stock(k: List<String>) = c.rows("SELECT $STOCK FROM sp_material m, (SELECT ? mtype) t WHERE m.id=?", k[1], k[0])[0][0].toInt()
+        val before = keys.map { stock(it) }
         ids.forEach { c.run("DELETE FROM sp_qr WHERE txn_id=?", it); c.run("DELETE FROM sp_txn WHERE id=?", it) }
-        keys.forEach { k ->
-            val left = c.rows("SELECT $STOCK FROM sp_material m, (SELECT ? mtype) t WHERE m.id=?", k[1], k[0])[0][0].toInt()
-            require(left >= 0) { "Cannot delete: stock would become negative" }
+        keys.forEachIndexed { i, k ->
+            val left = stock(k)
+            require(left >= 0 || left >= before[i]) { "Cannot delete: stock would become negative" }
         }
         c.commit()
     } catch (e: Exception) { c.rollback(); throw e }
@@ -114,3 +110,19 @@ fun sites(c: Connection): List<String> {
     return siteList
 }
 fun clearSites() { siteList = emptyList() }
+
+// Problems the user may choose to accept before saving.
+fun warnings(c: Connection, tt: String, lines: List<Line>): List<String> {
+    val out = mutableListOf<String>()
+    lines.forEach { l ->
+        if (l.site.equals("SRN", true)) {
+            if (tt != "Despatch" || l.mtype != "Faulty") out.add("SRN is normally used only to despatch Faulty scrap")
+        } else if (c.rows("SELECT 1 FROM sitetracker WHERE SiteID=? LIMIT 1", l.site).isEmpty()) out.add("Site ID not found: ${l.site}")
+    }
+    if (tt == "Despatch") lines.groupBy { it.mid to it.mtype }.forEach { (k, x) ->
+        val have = c.rows("SELECT $STOCK FROM sp_material m, (SELECT ? mtype) t WHERE m.id=?", k.second, k.first)[0][0].toInt()
+        val need = x.sumOf { it.qty }
+        if (need > have) out.add("Low stock: ${x[0].make} ${x[0].cap} ${k.second}, available $have, needed $need")
+    }
+    return out.distinct()
+}

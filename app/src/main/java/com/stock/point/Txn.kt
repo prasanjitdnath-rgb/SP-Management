@@ -2,6 +2,7 @@ package com.stock.point
 import android.graphics.Color
 import android.view.View
 import android.widget.*
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
 data class Line(val site: String, val mid: String, val cat: String, val make: String, val cap: String, val mtype: String, val qty: Int, val qr: List<String>)
 val TRANS = listOf("Despatch", "Received", "Others")
@@ -24,7 +25,7 @@ fun MainActivity.codeField(title: String, hint: String, icon: Int, options: List
 fun MainActivity.transaction() {
     if (cart.isEmpty() && savedBatch.isEmpty()) formOpen = true
     if (savedBatch.isNotEmpty()) {
-        label("Transaction #$savedBatch saved", 20f)
+        label("Trx ID- $savedBatch saved", 20f)
         pair("Download PDF", { downloadPdf(savedBatch) }, "+ Add New Transaction", { savedBatch = ""; formOpen = true; editIndex = -1; show(1) })
         return
     }
@@ -49,10 +50,21 @@ fun MainActivity.transaction() {
                 bad >= 0 -> toast("Item ${bad + 1}: check Site ID, material and QR count (Fresh needs one per unit)")
                 codes.distinct().size != codes.size -> toast("Same QR used twice")
                 else -> {
-                    var id = ""
                     val items = cart.toList(); val type = TRANS[transType]
-                    whenSaved = { savedBatch = id; cart.clear(); show(1) }
-                    write({ c -> id = saveBatch(c, type, items) }, "Saved", v)
+                    fun commit() {
+                        var id = ""
+                        whenSaved = { savedBatch = id; cart.clear(); show(1) }
+                        write({ c -> id = saveBatch(c, type, items) }, "Saved", v)
+                    }
+                    v.isEnabled = false
+                    task({ c -> warnings(c, type, items) }, { v.isEnabled = true; toast(it) }) { w ->
+                        v.isEnabled = true
+                        if (v.isAttachedToWindow) {
+                            if (w.isEmpty()) commit() else MaterialAlertDialogBuilder(this).setTitle("Please check")
+                                .setMessage(w.joinToString("\n\n")).setNegativeButton("Edit", null)
+                                .setPositiveButton("Proceed") { _, _ -> commit() }.show()
+                        }
+                    }
                 }
             }
         })

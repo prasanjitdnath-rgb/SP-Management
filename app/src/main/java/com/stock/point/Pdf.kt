@@ -20,7 +20,7 @@ fun writePdf(out: OutputStream, id: String, rows: List<List<String>>) {
         page!!.canvas.drawText(s, tx, ty, p)
     }
     fun row(cells: List<String>, header: Boolean) {
-        val qr = cells.last().split(", ")
+        val qr = wrapCodes(cells.last())
         val height = 8f + 14f * qr.size
         for (i in cells.indices) {
             if (header) { p.style = Paint.Style.FILL; p.color = Color.rgb(143, 170, 220); page!!.canvas.drawRect(x[i], y, x[i + 1], y + height, p) }
@@ -43,10 +43,18 @@ fun writePdf(out: OutputStream, id: String, rows: List<List<String>>) {
     }
     newPage()
     rows.forEachIndexed { i, r ->
-        if (y + 8 + 14 * r[8].split(", ").size > 565) newPage()
+        if (y + 8 + 14 * wrapCodes(r[8]).size > 565) newPage()
         row(listOf("${i + 1}", r[2], r[3], r[4], r[5], r[6], r[7], r[8]), false)
     }
     if (y + 24 > 580) newPage()
     text("Total Qty:  ${rows.sumOf { it[7].toInt() }}", 30f, y + 20, 12f, true)
     doc.finishPage(page!!); doc.writeTo(out); doc.close()
+}
+
+// Codes run side by side; a new line starts only when the column is full.
+private fun wrapCodes(s: String): List<String> = s.split(", ").fold(mutableListOf("")) { lines, code ->
+    if (lines.last().isEmpty()) lines[lines.lastIndex] = code
+    else if (lines.last().length + code.length + 2 <= 40) lines[lines.lastIndex] = lines.last() + ", " + code
+    else lines.add(code)
+    lines
 }

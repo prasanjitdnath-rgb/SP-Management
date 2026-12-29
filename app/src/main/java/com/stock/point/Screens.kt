@@ -41,7 +41,7 @@ fun MainActivity.dashboard(): Unit = load({ c -> c.rows("SELECT m.category,m.mak
             text(col, "${m[0]}  •  ${m[1]} ${m[2]}", 16f, bold = true)
             val qty = TYPES.map { t -> x.first { it[3] == t }[4].toInt() }
             val pills = hbox(col, 6)
-            TYPES.forEachIndexed { i, t -> if (qty[i] > 0) pill(pills, "$t: ${qty[i]}", "#FFFFFF", FG[i]) else pill(pills, "$t: 0") }
+            TYPES.forEachIndexed { i, t -> if (qty[i] > 0) pill(pills, "$t: ${qty[i]}", "#FFFFFF", FG[i]) else if (qty[i] < 0) pill(pills, "$t: ${qty[i]}", FG[2], BG[2]) else pill(pills, "$t: 0") }
             val bar = hbox(col, 8).apply { background = shape("#E3E8F0"); minimumHeight = dp(7) }
             qty.forEachIndexed { i, n -> if (n > 0) bar.addView(View(this).apply { setBackgroundColor(Color.parseColor(FG[i])) }, LinearLayout.LayoutParams(0, dp(7), n.toFloat())) }
             val usable = qty[0] + qty[1]
@@ -78,12 +78,12 @@ fun MainActivity.history() {
             if (groups.isEmpty()) label("No transactions found", parent = items)
             groups.forEachIndexed { index, (k, lines) ->
                 val saved = k.toInt() > 0
-                val name = if (saved) "Transaction #$k" else "Single Entry"
+                val name = if (saved) "Trx ID- $k" else "Single Entry"
                 val box = card(parent = items)
                 val head = hbox(box, 0)
                 val col = vbox(head)
                 val title = hbox(col, 0)
-                text(title, "$name  ", 16f, bold = true); pill(title, lines[0][4], FG[0], BG[0])
+                text(title, "$name  ", 16f, bold = true); pill(title, lines[0][4], FG[0], BG[0]).maxLines = 1
                 val date = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).parse(lines[0][2].take(16))!!
                 text(col, "${SimpleDateFormat("dd-MMM-yyyy • hh:mm a", Locale.US).format(date)} • Qty ${lines.sumOf { it[9].toInt() }}", 12f, "#5B6778")
                 if (saved) iconButton(head, R.drawable.a_pdf, "Download PDF") { downloadPdf(k) }
