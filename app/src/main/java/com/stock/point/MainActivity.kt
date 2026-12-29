@@ -23,17 +23,30 @@ import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.button.MaterialButton
 import com.journeyapps.barcodescanner.*
 import java.sql.Connection
+import android.app.KeyguardManager
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
 import java.security.MessageDigest
 import android.view.inputmethod.EditorInfo
 import java.time.LocalDate
 
-private const val NAVY = "#0D2B52"
+const val NAVY = "#0D2B52"
 private const val ADMIN_HASH = "3f5a606d5af36038d7917c31eacf1e9dd312fc7345ffa254e18fbd5c8b901ad6"
 private val COLORS = listOf("#1E8E5A", "#C77700", "#C62828")
 
 class MainActivity : AppCompatActivity() {
     lateinit var page: LinearLayout
     private lateinit var title: TextView
+    private lateinit var header: LinearLayout
+    private lateinit var back: ImageButton
+    lateinit var footer: LinearLayout
+    var homeCat = "All"
+    var period = 0
+    var openSel = 0
+    var historyQuery = ""
+    private var headerScan = false
+    private var nav: BottomNavigationView? = null
     var gen = 0
     private var ready = false
     val cart = mutableListOf<Line>()
@@ -65,7 +78,8 @@ class MainActivity : AppCompatActivity() {
     private var from = LocalDate.now().withDayOfMonth(1)
     private var to = LocalDate.now()
     var scanTarget: EditText? = null
-    val scanner = registerForActivityResult(ScanContract()) { r -> r.contents?.let { scanTarget?.setText(it) } }
+    val scanner = registerForActivityResult(ScanContract()) { r -> r.contents?.let { if (headerScan) { historyQuery = it; nav?.selectedItemId = 5 } else scanTarget?.setText(it) }
+        headerScan = false }
     private val saver = registerForActivityResult(CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")) { uri ->
         if (uri != null) write({ c ->
             val data = c.rows("SELECT t.batch_id,t.entry_date,t.site_id,t.ttype,t.mtype,m.category,m.make,m.capacity,t.qty," +
@@ -81,6 +95,18 @@ class MainActivity : AppCompatActivity() {
         setColor(Color.parseColor(fill)); setStroke(dp(1), Color.parseColor(stroke)); cornerRadius = dp(12).toFloat()
     }
 
+    private fun unlock(root: View) {
+        val auth = BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        if (!(getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isDeviceSecure) {
+            root.visibility = View.INVISIBLE; toast("Set a phone screen lock to use Stock Point"); finish(); return
+        }
+        root.visibility = View.INVISIBLE
+        BiometricPrompt(this, ContextCompat.getMainExecutor(this), object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) { root.visibility = View.VISIBLE }
+            override fun onAuthenticationError(code: Int, message: CharSequence) { finishAffinity() }
+        }).authenticate(BiometricPrompt.PromptInfo.Builder().setTitle("Unlock Stock Point").setAllowedAuthenticators(auth).build())
+    }
+
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         transType = prefs().getInt("type", 0)
@@ -90,11 +116,18 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(14), dp(16), dp(16))
             setOnLongClickListener { show(4); true }
         }
-        root.addView(title, -1, -2)
+        header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setBackgroundColor(Color.parseColor(NAVY)); setPadding(dp(6), 0, dp(10), 0) }
+        back = ImageButton(this).apply { setImageResource(R.drawable.a_back); setColorFilter(Color.WHITE); background = null; contentDescription = "Back"; setOnClickListener { nav?.selectedItemId = 0 } }
+        header.addView(back, dp(44), dp(56))
+        header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(header, -1, -2)
         page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(8), dp(14), dp(20)) }
         val scroll = ScrollView(this).apply { addView(page) }
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        footer = LinearLayout(this).apply { setPadding(dp(14), 0, dp(14), dp(8)) }
+        root.addView(footer)
         val nav = BottomNavigationView(this)
+        this.nav = nav
         listOf(Triple(0, "Home", R.drawable.i_home), Triple(1, "Transaction", R.drawable.i_move), Triple(5, "History", R.drawable.i_list),
             Triple(2, "Material", R.drawable.i_box), Triple(3, "Opening", R.drawable.i_add))
             .forEach { nav.menu.add(0, it.first, 0, it.second).setIcon(it.third) }
@@ -102,6 +135,7 @@ class MainActivity : AppCompatActivity() {
         nav.setBackgroundColor(Color.WHITE)
         nav.setOnItemSelectedListener { savedBatch = ""; show(it.itemId); scroll.scrollTo(0, 0); true }
         root.addView(nav); setContentView(root)
+        unlock(root)
         show(if (getSharedPreferences("db", 0).getString("Host", "").isNullOrEmpty()) 4 else 0)
     }
 
@@ -188,34 +222,40 @@ class MainActivity : AppCompatActivity() {
         MaterialAlertDialogBuilder(this).setTitle(head).setMessage(msg).setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ -> yes() }.show()
     }
     fun style(e: EditText, h: String) = e.apply { hint = h; textSize = 15f; background = shape("#FFFFFF", "#D5DCE8"); setPadding(dp(14), dp(14), dp(14), dp(14)) }
-    fun input(h: String, options: List<String> = emptyList()) = put(AutoCompleteTextView(this).apply {
+    fun input(h: String, options: List<String> = emptyList(), parent: ViewGroup = page) = put(AutoCompleteTextView(this).apply {
         style(this, h); threshold = 1; setAdapter(list(options))
-    })
+    }, parent)
     fun list(v: List<String>) = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, v)
-    fun spinner(h: String, v: List<String> = emptyList()): Spinner {
-        label(h, 13f, color = "#5B6778")
+    fun spinner(h: String, v: List<String> = emptyList(), parent: ViewGroup = page): Spinner {
+        label(h, 13f, parent, "#5B6778")
         return put(Spinner(this).apply {
             adapter = list(v); setPadding(dp(6), 0, dp(36), 0); minimumHeight = dp(52)
             background = LayerDrawable(arrayOf(shape("#FFFFFF", "#D5DCE8"), getDrawable(R.drawable.a_down)!!)).apply {
                 setLayerGravity(1, Gravity.END or Gravity.CENTER_VERTICAL); setLayerSize(1, dp(24), dp(24)); setLayerInsetEnd(1, dp(10))
             }
-        }, top = 2)
+        }, parent, 2)
     }
-    fun radios(h: String, v: List<String>): RadioGroup {
-        label(h, 13f, color = "#5B6778")
+    // With icons: outlined coloured choices. Without: a segmented control on a grey track.
+    fun radios(h: String, v: List<String>, parent: ViewGroup = page, icons: List<Pair<Int, String>> = emptyList()): RadioGroup {
+        if (h.isNotEmpty()) label(h, 13f, parent, "#5B6778")
+        val track = icons.isEmpty()
         return put(RadioGroup(this).apply {
             orientation = RadioGroup.HORIZONTAL
+            if (track) { background = shape("#E6EAF1"); setPadding(dp(4), dp(4), dp(4), dp(4)) }
             v.forEachIndexed { i, s ->
+                val colors = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                    intArrayOf(Color.WHITE, Color.parseColor(if (track) "#1C2533" else icons[i].second)))
                 addView(RadioButton(context).apply {
-                    id = i + 1; text = s; buttonDrawable = null; gravity = Gravity.CENTER; textSize = 13f
+                    id = i + 1; text = s; buttonDrawable = null; gravity = Gravity.CENTER; textSize = 12.5f; setTextColor(colors)
+                    if (!track) { setCompoundDrawablesWithIntrinsicBounds(icons[i].first, 0, 0, 0); compoundDrawableTintList = colors; setPadding(dp(6), 0, dp(4), 0) }
                     background = StateListDrawable().apply {
-                        addState(intArrayOf(android.R.attr.state_checked), shape(NAVY)); addState(intArrayOf(), shape("#FFFFFF", "#D5DCE8"))
+                        addState(intArrayOf(android.R.attr.state_checked), shape("#1E3A8A"))
+                        addState(intArrayOf(), if (track) shape("#E6EAF1") else shape("#FFFFFF", "#D5DCE8"))
                     }
-                    setTextColor(ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(Color.WHITE, Color.parseColor("#41506A"))))
-                }, RadioGroup.LayoutParams(0, dp(44), 1f).apply { marginEnd = if (i < v.lastIndex) dp(8) else 0 })
+                }, RadioGroup.LayoutParams(0, dp(44), 1f).apply { marginEnd = if (!track && i < v.lastIndex) dp(8) else 0 })
             }
             check(1)
-        }, top = 4)
+        }, parent, 4)
     }
     fun pick(f: (Int) -> Unit) = object : AdapterView.OnItemSelectedListener {
         override fun onItemSelected(p: AdapterView<*>?, v: View?, i: Int, l: Long) = f(i)
@@ -224,34 +264,21 @@ class MainActivity : AppCompatActivity() {
 
     fun show(tab: Int) {
         gen++
-        page.removeAllViews()
+        page.removeAllViews(); footer.removeAllViews()
+        back.visibility = if (tab == 0) View.GONE else View.VISIBLE
+        title.setPadding(dp(if (tab == 0) 10 else 2), dp(14), 0, dp(16))
+        while (header.childCount > 2) header.removeViewAt(2)
+        fun action(icon: Int, desc: String, f: () -> Unit) = header.addView(ImageButton(this).apply {
+            setImageResource(icon); setColorFilter(Color.WHITE); background = null; contentDescription = desc; setOnClickListener { f() }
+        }, dp(44), dp(56))
+        if (tab == 0) action(R.drawable.i_qr, "Scan to search") { headerScan = true; scanner.launch(ScanOptions().setOrientationLocked(false)) }
+        if (tab == 1) action(R.drawable.a_hist, "History") { nav?.selectedItemId = 5 }
+        if (tab == 5) action(R.drawable.a_export, "Export") { exportDialog() }
         title.text = listOf("Stock Dashboard", "Material Transaction", "Add / Update Material", "Opening Stock", "Database Connection", "Recent Transactions", "Categories")[tab]
         when (tab) { 0 -> dashboard(); 1 -> transaction(); 2 -> material(); 3 -> opening(); 4 -> settings(); 6 -> categories(); else -> history() }
     }
 
-    private fun dashboard() {
-        load({ c -> c.rows("SELECT m.category,m.make,m.capacity,t.mtype,$STOCK FROM sp_material m CROSS JOIN " +
-            "(SELECT 'Fresh' mtype UNION SELECT 'Refurbished' UNION SELECT 'Faulty') t ORDER BY 1,2,3,FIELD(t.mtype,'Fresh','Refurbished','Faulty')") }) { r ->
-            val total = card(NAVY)
-            label("Total Stock", 14f, total, "#C9D8EF")
-            label("${r.sumOf { it[4].toInt() }}", 38f, total, "#FFFFFF")
-            val row = put(LinearLayout(this))
-            TYPES.forEachIndexed { i, type ->
-                val tile = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = shape(COLORS[i]); setPadding(dp(10), dp(10), dp(10), dp(10)) }
-                row.addView(tile, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = if (i < 2) dp(8) else 0 })
-                label("${r.filter { it[3] == type }.sumOf { it[4].toInt() }}", 26f, tile, "#FFFFFF")
-                label(type, 12f, tile, "#FFFFFF")
-            }
-            r.groupBy { it.take(3) }.forEach { (m, x) ->
-                val box = card()
-                label("${m[0]}  •  ${m[1]}  ${m[2]}", 16f, box, NAVY)
-                label(x.joinToString("     ") { "${it[3]}: ${it[4]}" }, 14f, box, "#5B6778")
-            }
-            button("Export Excel Report") { exportDialog() }
-        }
-    }
-
-    private fun exportDialog() {
+    fun exportDialog() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), 0, dp(20), 0) }
         fun field(name: String, get: () -> LocalDate, set: (LocalDate) -> Unit) = button("$name: ${get()}", box) { v ->
             val d = get()
@@ -261,80 +288,6 @@ class MainActivity : AppCompatActivity() {
         field("End Date", { to }) { to = it }
         MaterialAlertDialogBuilder(this).setTitle("Export Report").setView(box).setNegativeButton("Cancel", null)
             .setPositiveButton("Export") { _, _ -> if (from > to) toast("Start Date is after End Date") else saver.launch("Transactions_${from}_to_$to.xlsx") }.show()
-    }
-
-    private fun history() {
-        var refresh: () -> Unit = {}
-        val search = searchBox("Search Site ID or QR") { refresh() }
-        button("Export Excel Report") { exportDialog() }
-        val items = put(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL })
-        refresh = {
-            val q = "%" + search.text.toString().trim() + "%"
-            load({ c -> c.rows("SELECT COALESCE(t.batch_id,-t.id),t.id,t.entry_date,t.site_id,t.ttype,t.mtype,m.category,m.make,m.capacity,t.qty," +
-                "(SELECT GROUP_CONCAT(qr SEPARATOR ', ') FROM sp_qr WHERE txn_id=t.id) FROM sp_txn t JOIN sp_material m ON m.id=t.material_id " +
-                "JOIN (SELECT COALESCE(batch_id,-id) k FROM sp_txn s WHERE site_id LIKE ? OR EXISTS(SELECT 1 FROM sp_qr WHERE txn_id=s.id AND qr LIKE ?) " +
-                "GROUP BY COALESCE(batch_id,-id) ORDER BY MAX(id) DESC LIMIT 30) z ON z.k=COALESCE(t.batch_id,-t.id) ORDER BY t.id DESC", q, q) }) { r ->
-                items.removeAllViews()
-                if (r.isEmpty()) label("No transactions found", parent = items)
-                r.groupBy { it[0] }.forEach { (k, lines) ->
-                    val saved = k.toInt() > 0
-                    val name = if (saved) "Transaction #$k" else "Single Entry"
-                    val box = card(parent = items)
-                    val head = titleRow(box, name, "${lines[0][4]}  •  ${lines[0][2].take(16)}  •  Qty ${lines.sumOf { it[9].toInt() }}")
-                    if (saved) iconButton(head, R.drawable.a_pdf, "Download PDF") { downloadPdf(k) }
-                    iconButton(head, R.drawable.a_del, "Delete transaction", true) {
-                        confirm("Delete $name?", "All ${lines.size} item(s) will be removed.") { write({ c -> delete(c, lines.map { it[1] }) }, "Deleted") { refresh() } }
-                    }
-                    lines.reversed().forEach { x ->
-                        put(View(this).apply { setBackgroundColor(Color.parseColor("#E3E8F0")) }, box, 10).layoutParams.height = dp(1)
-                        val row = titleRow(box, x[3], "${x[5]}  •  ${x[6]} ${x[7]} ${x[8]}  ×  ${x[9]}" + if (x[10].isEmpty()) "" else "\nQR: ${x[10]}")
-                        if (lines.size > 1) iconButton(row, R.drawable.a_close, "Delete item", true) {
-                            confirm("Delete this item?", "${x[3]}  •  Qty ${x[9]}") { write({ c -> delete(c, listOf(x[1])) }, "Deleted") { refresh() } }
-                        }
-                    }
-                }
-            }
-        }
-        refresh()
-    }
-
-    private fun material(): Unit = load({ c ->
-        c.rows("SELECT name FROM sp_category ORDER BY name").map { it[0] } to
-            c.rows("SELECT id,category,make,capacity FROM sp_material ORDER BY category,make,capacity")
-    }) { (names, r) ->
-        var editId: String? = null
-        button("Add / Edit Categories") { show(6) }
-        val options = listOf("Select Category") + names
-        val cat = spinner("Category", options)
-        val make = input("Make", listOf("Intelux", "Delta", "Vertiv", "Exide"))
-        val cap = input("Capacity", listOf("3200W", "4000W", "4300W", "4500W", "130Ah", "180F"))
-        button("Save Material") { v ->
-            val a = cat.selectedItem.toString(); val m = make.text.toString().trim(); val k = cap.text.toString().trim(); val id = editId
-            if (cat.selectedItemPosition == 0 || m.isEmpty() || k.isEmpty()) toast("Select category, enter make and capacity") else write({ c ->
-                if (id == null) c.run("INSERT INTO sp_material(category,make,capacity) VALUES(?,?,?)", a, m, k)
-                else c.run("UPDATE sp_material SET category=?,make=?,capacity=? WHERE id=?", a, m, k, id)
-            }, "Saved", v) { show(2) }
-        }
-        label("Press and hold a material to make it the default", 13f, color = "#5B6778")
-        r.forEach { x ->
-            val box = card()
-            val isDefault = prefs().getString("def", "") == x[0]
-            val row = titleRow(box, "${x[2]}  ${x[3]}", if (isDefault) "${x[1]}  •  ★ Default" else x[1])
-            box.setOnLongClickListener {
-                // A new default also replaces each type's remembered entry, so it applies at once.
-                prefs().edit().putString("def", x[0]).remove("last0").remove("last1").remove("last2").apply()
-                toast("${x[2]} ${x[3]} is now the default"); show(2); true
-            }
-            iconButton(row, R.drawable.a_edit, "Edit") {
-                editId = x[0]; cat.setSelection(options.indexOf(x[1]).coerceAtLeast(0)); make.setText(x[2]); cap.setText(x[3])
-            }
-            iconButton(row, R.drawable.a_del, "Delete", true) {
-                fun remove() = confirm("Delete material?", "${x[1]} ${x[2]} ${x[3]} and its opening stock will be removed.") { write({ c -> deleteMaterial(c, x[0]) }, "Deleted") { show(2) } }
-                load({ c -> c.rows("SELECT 1 FROM sp_opening WHERE material_id=?", x[0]) }) { o ->
-                    if (o.isEmpty()) remove() else askAdmin("This material has opening stock.") { remove() }
-                }
-            }
-        }
     }
 
     private fun categories(): Unit = load({ c -> c.rows("SELECT id,name FROM sp_category ORDER BY name") }) { r ->
@@ -352,40 +305,6 @@ class MainActivity : AppCompatActivity() {
             val box = card()
             label(x[1], 16f, box)
             box.setOnClickListener { editId = x[0]; name.setText(x[1]) }
-        }
-    }
-
-    private fun opening(): Unit = load({ c -> c.rows("SELECT id,CONCAT(category,' - ',make,' ',capacity) FROM sp_material ORDER BY 2") }) { m ->
-        if (m.isEmpty()) { label("Add a material first") } else {
-            val mat = spinner("Material", m.map { it[1] })
-            val type = radios("Material Type", TYPES)
-            val qty = input("Opening quantity").apply { inputType = InputType.TYPE_CLASS_NUMBER }
-            var refresh: () -> Unit = {}
-            button("Save Opening Stock") { v ->
-                val n = qty.text.toString().toIntOrNull()
-                val id = m[mat.selectedItemPosition][0]; val t = TYPES[type.checkedRadioButtonId - 1]
-                fun store(sql: String) = write({ c -> c.run(sql, id, t, n!!) }, "Saved", v) { qty.setText(""); refresh() }
-                if (n == null) toast("Enter quantity") else load({ c -> c.rows("SELECT qty FROM sp_opening WHERE material_id=? AND mtype=?", id, t) }) { old ->
-                    // First entry is free (plain INSERT, so it can never overwrite). Changes need the admin password.
-                    if (old.isEmpty()) store("INSERT INTO sp_opening VALUES(?,?,?)")
-                    else askAdmin("Already added: ${old[0][0]}. Change to $n?") { store("REPLACE INTO sp_opening VALUES(?,?,?)") }
-                }
-            }
-            label("Opening Stock Quantity", 13f, color = "#5B6778")
-            val stock = put(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL })
-            refresh = {
-                load({ c -> c.rows("SELECT m.id,m.category,m.make,m.capacity,o.mtype,o.qty FROM sp_material m " +
-                    "LEFT JOIN sp_opening o ON o.material_id=m.id ORDER BY m.category,m.make,m.capacity") }) { r ->
-                    stock.removeAllViews()
-                    r.groupBy { it[0] }.values.forEach { x ->
-                        val box = card(parent = stock)
-                        val total = x.sumOf { it[5].toIntOrNull() ?: 0 }
-                        titleRow(box, "${x[0][2]}  ${x[0][3]}", "${x[0][1]}  •  Total $total")
-                        label(TYPES.joinToString("     ") { t -> "$t: ${x.firstOrNull { it[4] == t }?.get(5) ?: "–"}" }, 14f, box)
-                    }
-                }
-            }
-            refresh()
         }
     }
 

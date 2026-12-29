@@ -7,7 +7,7 @@ import com.journeyapps.barcodescanner.ScanOptions
 data class Line(val site: String, val mid: String, val cat: String, val make: String, val cap: String, val mtype: String, val qty: Int, val qr: List<String>)
 val TRANS = listOf("Despatch", "Received", "Others")
 
-fun MainActivity.codeField(title: String, hint: String, icon: Int, options: List<String>, scan: () -> Unit): Pair<View, AutoCompleteTextView> {
+fun MainActivity.codeField(title: String, hint: String, icon: Int, options: List<String>, caption: String, scan: () -> Unit): Pair<View, AutoCompleteTextView> {
     val box = put(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL })
     label(title, 13f, box, "#5B6778")
     val row = put(LinearLayout(this), box, 4)
@@ -15,8 +15,10 @@ fun MainActivity.codeField(title: String, hint: String, icon: Int, options: List
     e.threshold = 1; e.setAdapter(list(options))
     e.setCompoundDrawablesWithIntrinsicBounds(icon, 0, 0, 0); e.compoundDrawablePadding = dp(8)
     row.addView(e, LinearLayout.LayoutParams(0, dp(52), 1f))
-    row.addView(ImageButton(this).apply { setImageResource(R.drawable.i_cam); background = shape("#EEF2FF", "#C7D2FE"); setOnClickListener { scan() } },
-        LinearLayout.LayoutParams(dp(56), dp(52)).apply { marginStart = dp(8) })
+    val btn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = android.view.Gravity.CENTER; background = shape("#E8EFFD", "#C7D2FE"); setOnClickListener { scan() } }
+    btn.addView(ImageView(this).apply { setImageResource(if (caption == "Scan QR") R.drawable.i_qr else R.drawable.i_cam) }, -2, -2)
+    text(btn, caption, 11f, "#1E3A8A")
+    row.addView(btn, LinearLayout.LayoutParams(dp(78), dp(56)).apply { marginStart = dp(10) })
     return box to e
 }
 
@@ -27,7 +29,7 @@ fun MainActivity.transaction() {
         pair("Download PDF", { downloadPdf(savedBatch) }, "+ Add New Transaction", { savedBatch = ""; formOpen = true; editIndex = -1; show(1) })
         return
     }
-    val tt = radios("Transaction Type", TRANS)
+    val tt = radios("", TRANS)
     tt.check(transType + 1)
     var onType: () -> Unit = {}
     tt.setOnCheckedChangeListener { _, id -> transType = id - 1; prefs().edit().putInt("type", transType).apply(); onType() }
@@ -75,9 +77,9 @@ private fun MainActivity.lineForm(bind: (() -> Unit) -> Unit): Unit = load({ c -
 }) { (sites, m) ->
     if (m.isEmpty()) { label("Add a material first"); button("Cancel Transaction") { cancelTxn() }; return@load }
     val d = cart.getOrNull(editIndex)
-    val site = codeField("Site ID (camera reads material photo)", "Type Site ID...", R.drawable.a_edit, sites + "SRN") { choosePhoto() }.second
+    val site = codeField("Site ID (camera reads material photo)", "Type Site ID...", R.drawable.a_edit, sites + "SRN", "Scan Photo") { choosePhoto() }.second
     site.setText(d?.site ?: "")
-    val mt = radios("Material Type", TYPES)
+    val mt = radios("Material Type", TYPES, page, listOf(R.drawable.a_leaf to "#0F9D6B", R.drawable.a_sync to "#D9820B", R.drawable.a_warn to "#C62828"))
     // SRN is the default Site ID when faulty scrap leaves the stock point.
     fun srn() {
         val scrap = transType == 0 && mt.checkedRadioButtonId == 3
@@ -86,13 +88,19 @@ private fun MainActivity.lineForm(bind: (() -> Unit) -> Unit): Unit = load({ c -
     }
     mt.setOnCheckedChangeListener { _, _ -> srn() }
     val cats = m.map { it[1] }.distinct()
-    val cat = spinner("Category", cats)
-    val make = spinner("Make")
-    val cap = spinner("Capacity")
-    val qty = spinner("Quantity", listOf("1", "2", "3"))
+    val details = card()
+    text(details, "Item Details", 15f, bold = true)
+    val top = hbox(details, 6)
+    val cat = spinner("Category", cats, vbox(top))
+    val make = spinner("Make", parent = vbox(top, 1f, 10))
+    val bottom = hbox(details, 8).apply { gravity = android.view.Gravity.TOP }
+    val cap = spinner("Capacity", parent = vbox(bottom))
+    val right = vbox(bottom, 1f, 10)
+    label("Quantity (Max 3)", 13f, right, "#5B6778")
+    val qty = Stepper(this, right, 1, 3, listOf(1, 2, 3), false)
     val qr = (1..3).map { i ->
         lateinit var e: AutoCompleteTextView
-        val f = codeField("QR Code / Barcode $i", "TYPE OR SCAN...", R.drawable.i_qr, emptyList()) {
+        val f = codeField("QR Code / Barcode $i", "TYPE OR SCAN...", R.drawable.i_qr, emptyList(), "Scan QR") {
             scanTarget = e
             scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE, ScanOptions.CODE_128, ScanOptions.CODE_39).setOrientationLocked(false))
         }
@@ -112,7 +120,7 @@ private fun MainActivity.lineForm(bind: (() -> Unit) -> Unit): Unit = load({ c -
     }
     cat.onItemSelectedListener = pick { fillMakes() }
     make.onItemSelectedListener = pick { caps() }
-    qty.onItemSelectedListener = pick { i -> qr.forEachIndexed { n, p -> p.first.visibility = if (n <= i) View.VISIBLE else View.GONE } }
+    qty.onChange = { q -> qr.forEachIndexed { n, p -> p.first.visibility = if (n < q) View.VISIBLE else View.GONE } }
     fun prefill() {
         val last = prefs().getString("last$transType", "")!!.split("|")
         val def = prefs().getString("def", "")!!
@@ -123,15 +131,15 @@ private fun MainActivity.lineForm(bind: (() -> Unit) -> Unit): Unit = load({ c -
         mt.check(TYPES.indexOf(type) + 1)
         cat.setSelection(cats.indexOf(row?.get(1)).coerceAtLeast(0))
         fillMakes()
-        qty.setSelection((d?.qty ?: last.getOrNull(2)?.toIntOrNull() ?: 1) - 1)
+        qty.value = d?.qty ?: last.getOrNull(2)?.toIntOrNull() ?: 1
     }
     bind { if (d == null) prefill(); srn() }
     prefill()
     srn()
-    val actions = put(LinearLayout(this))
+    val actions = footer
     button("Cancel", actions) { cancelTxn() }.layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(10) }
     val add = button("Add to List", actions) {
-        val s = site.text.toString().trim(); val n = qty.selectedItemPosition + 1
+        val s = site.text.toString().trim(); val n = qty.value
         val type = TYPES[mt.checkedRadioButtonId - 1]
         val codes = qr.take(n).map { it.second.text.toString().trim() }.filter { it.isNotEmpty() }
         val x = makes().firstOrNull { it[2] == make.selectedItem && it[3] == cap.selectedItem }

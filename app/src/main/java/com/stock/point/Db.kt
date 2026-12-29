@@ -62,12 +62,15 @@ fun saveBatch(c: Connection, tt: String, lines: List<Line>): String {
     } catch (e: Exception) { c.rollback(); throw e }
 }
 
-fun delete(c: Connection, ids: List<String>) {
+fun delete(c: Connection, ids: List<String>, admin: Boolean) {
     c.autoCommit = false
     try {
         val keys = ids.map { id ->
             requireNotNull(c.rows("SELECT material_id,mtype FROM sp_txn WHERE id=?", id).firstOrNull()) { "Already deleted" }
         }.distinct()
+        if (!admin) require(ids.all { c.rows("SELECT 1 FROM sp_txn WHERE id=? AND entry_date<NOW()-INTERVAL 1 DAY", it).isEmpty() }) {
+            "Older than 1 day: refresh and enter the admin password"
+        }
         ids.forEach { c.run("DELETE FROM sp_qr WHERE txn_id=?", it); c.run("DELETE FROM sp_txn WHERE id=?", it) }
         keys.forEach { k ->
             val left = c.rows("SELECT $STOCK FROM sp_material m, (SELECT ? mtype) t WHERE m.id=?", k[1], k[0])[0][0].toInt()
